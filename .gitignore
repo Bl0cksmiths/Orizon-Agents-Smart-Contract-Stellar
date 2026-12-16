@@ -1,9 +1,10 @@
 target/
-Cargo.lock
 .stellar/
 *.wasm
 *.log
 .DS_Store
+# Cargo.lock is committed on purpose: the wasm only reproduces with it.
+#
 # addresses.json and addresses.*.json are deliberately NOT ignored.
 #
 # They are this repo's record of which contracts are deployed, and ignoring
