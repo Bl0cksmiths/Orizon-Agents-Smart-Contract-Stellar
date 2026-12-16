@@ -22,7 +22,7 @@ env:
   CARGO_TERM_COLOR: always
   # Must equal the owner's local `stellar --version` (cliver is embedded in the
   # wasm meta, so a different CLI is a different hash). Bump both together.
-  STELLAR_CLI_VERSION: "26.0.1"
+  STELLAR_CLI_VERSION: "26.0.0"
 
 jobs:
   rust:
