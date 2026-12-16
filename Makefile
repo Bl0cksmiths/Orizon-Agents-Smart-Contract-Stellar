@@ -1,12 +1,17 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: check build test fmt clippy clean deploy-test deploy-main deploy-escrow-v2 ttl-check ttl-extend
+.PHONY: check build wasm-hashes test fmt clippy clean deploy-test deploy-main deploy-escrow-v2 ttl-check ttl-extend
 
 check:
 	cargo check --all
 
 build:
 	stellar contract build
+
+# The same sha256 table CI publishes, so a deploy can be matched to a commit.
+wasm-hashes:
+	stellar contract build
+	cd target/wasm32v1-none/release && sha256sum *.wasm
 
 test:
 	cargo test --all
