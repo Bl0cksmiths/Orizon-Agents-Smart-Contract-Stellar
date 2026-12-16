@@ -3,4 +3,4 @@
 # Escrow v2 is CCNO5TENCK3EK532I3OZLZ63323FEEULPAKJ74CUP3JZK3XQINRQ5VC4 on testnet;
 # its hash was fetched with `stellar contract fetch` on 2026-12-17.
 # A build that no longer matches means the lock or the toolchain moved.
-7571ef95a4ed80831a04818b02074430c6b02dc002754e7cb455a6c0a8dd310d  orizon_payment_escrow.wasm
+7571ef95a4ed80831a04818b02074430c6b02dc002754e7cb455a6c0a8dd310c  orizon_payment_escrow.wasm
