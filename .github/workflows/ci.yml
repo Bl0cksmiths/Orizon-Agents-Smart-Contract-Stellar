@@ -130,7 +130,7 @@ jobs:
               if book.get("network") != net:
                   print(f"{path}: network is {book.get('network')!r}, expected {net!r}"); ok = False
               for k, v in book.items():
-                  if isinstance(v, str) and v[:1] in "CG" and len(v) == 56 and not re.fullmatch(r"[CG][A-Z2-7]{55}", v):
+                  if isinstance(v, str) and v[:1].upper() in "CG" and len(v) == 56 and not re.fullmatch(r"[CG][A-Z2-7]{55}", v):
                       print(f"{path}: {k} is not a strkey: {v}"); ok = False
           sys.exit(0 if ok else 1)
           PY
