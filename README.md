@@ -101,7 +101,7 @@ stellar keys address admin              # your deployer G-address
 ```bash
 make check         # cargo check --all
 make test          # cargo test --all
-make build         # stellar contract build → target/wasm32-unknown-unknown/release/*.wasm
+make build         # stellar contract build → target/wasm32v1-none/release/*.wasm
 make deploy-test   # deploys all four to testnet; writes addresses.json
 make deploy-main   # deploys all four to mainnet (CONFIRM_MAINNET=yes guard); writes addresses.mainnet.json
 make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; adds payment_escrow_v2 to addresses.json
