@@ -1,6 +1,6 @@
 [toolchain]
-channel = "stable"
-# wasm32v1-none is what stellar-cli v26+ uses for `stellar contract build`.
-# wasm32-unknown-unknown stays for older toolchains and ad-hoc cargo build calls.
+# Exact, not "stable": rsver is embedded in every wasm's meta, so the compiler
+# version is part of the deployed hash. Bump deliberately, with a new deploy.
+channel = "1.95.0"
 targets = ["wasm32v1-none", "wasm32-unknown-unknown"]
 components = ["rustfmt", "clippy"]
