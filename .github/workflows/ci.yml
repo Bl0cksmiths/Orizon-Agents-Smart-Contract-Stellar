@@ -74,7 +74,10 @@ jobs:
       - uses: stellar/stellar-cli@v26.0.0
 
       - name: stellar-cli is the pinned version
-        run: stellar --version | head -n1 | grep -qx "stellar ${STELLAR_CLI_VERSION} (.*)"
+        run: |
+          actual="$(stellar --version | head -n1)"
+          echo "installed: ${actual}; pinned: ${STELLAR_CLI_VERSION}"
+          echo "${actual}" | grep -qx "stellar ${STELLAR_CLI_VERSION} (.*)"
 
       - name: Build every contract
         run: stellar contract build
