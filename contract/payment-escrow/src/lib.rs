@@ -23,7 +23,7 @@ mod registry {
 }
 
 /// Most payouts one `settle` may carry, bounding its CPU and footprint.
-pub const MAX_PAYOUTS: u32 = 16;
+    pub const MAX_PAYOUTS: u32 = 16;
 
 // ── Storage TTLs ─────────────────────────────────────────────────────
 // Ledgers close roughly every 5 seconds, so one day is about 17_280 ledgers.
