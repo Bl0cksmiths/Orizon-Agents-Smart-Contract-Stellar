@@ -311,7 +311,6 @@ impl PaymentEscrow {
     }
 
     pub fn version(_env: Env) -> u32 {
-        let unused_proof = 1;
         2
     }
 }
