@@ -90,6 +90,13 @@ jobs:
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Deployed wasm is permanent. This build must still produce its exact
+      # bytes; a mismatch means the lock or the toolchain moved.
+      - name: Build reproduces the deployed escrow
+        run: |
+          cd target/wasm32v1-none/release
+          sha256sum -c "$GITHUB_WORKSPACE/deployed-wasm-hashes.txt"
+
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-${{ github.sha }}
