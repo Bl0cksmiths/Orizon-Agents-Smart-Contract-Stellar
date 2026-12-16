@@ -107,7 +107,7 @@ make deploy-main   # deploys all four to mainnet (CONFIRM_MAINNET=yes guard); wr
 make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; adds payment_escrow_v2 to addresses.json
 ```
 
-Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json` for mainnet) are gitignored.
+Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json` for mainnet) are committed on purpose, not gitignored. They are the record of what is deployed, so a redeploy that changes a contract id shows up as a diff (see `.gitignore`).
 
 ## CI
 
