@@ -109,6 +109,16 @@ make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; 
 
 Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json` for mainnet) are gitignored.
 
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request to `main` and every push to it, in three jobs:
+
+- **fmt · clippy · test**: `cargo fmt --check`, `cargo clippy --locked` with warnings as errors, and `cargo test --locked --all`. The job then fails if the tests rewrote anything under `contract/*/test_snapshots`: a changed snapshot is a behaviour change and is committed with the code that caused it.
+- **wasm build + sha256**: `stellar contract build` on stellar-cli 26.0.0. The sha256 of every wasm goes to the job summary and a 90-day artifact. Then `sha256sum -c` against `deployed-wasm-hashes.txt` checks that the build still produces the exact escrow v2 bytes deployed on testnet.
+- **keeper tests · address books**: the offline pytest for `scripts/extend_ttl.py`, and a check that both address books declare their network and hold only well-formed `C…`/`G…` strkeys.
+
+The build is pinned so its hashes can be re-derived. `rust-toolchain.toml` names Rust 1.95.0 exactly, the workflow pins stellar-cli 26.0.0 (keep it equal to your local `stellar --version`), and `Cargo.lock` is committed. `make wasm-hashes` prints the same table on your machine. Never run a bare `cargo update` here. A dependency moves only in its own PR, which shows the new wasm hashes and why they changed.
+
 ## Storage lifetime (TTL)
 
 Soroban archives a contract's instance, its wasm and each persistent entry once its TTL runs out, and a read of an archived entry fails until it is restored. The registries and the ledger extend what they touch (defect D-083):
