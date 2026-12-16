@@ -1,0 +1,139 @@
+name: CI
+
+# The contracts are not upgradable: whatever wasm is deployed is permanent.
+# This workflow is the gate in front of that: format, lint as errors, the full
+# test suite with snapshot drift, the keeper tests, and a pinned, locked wasm
+# build whose sha256 is published so a deploy can be matched to a commit.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Must equal the owner's local `stellar --version` (cliver is embedded in the
+  # wasm meta, so a different CLI is a different hash). Bump both together.
+  STELLAR_CLI_VERSION: "26.0.0"
+
+jobs:
+  rust:
+    name: fmt · clippy · test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the exact compiler, components and targets.
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      # --locked: a Cargo.lock that does not match the manifests fails here,
+      # instead of CI quietly resolving different dependency versions.
+      - name: Clippy (warnings are errors)
+        run: cargo clippy --locked --all --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --all
+
+      # soroban-sdk rewrites contract/*/test_snapshots on every test run. A
+      # changed snapshot is a behaviour change and must be committed with it.
+      - name: Test snapshots unchanged
+        run: git diff --exit-code -- 'contract/*/test_snapshots/**'
+
+  wasm:
+    name: wasm build + sha256
+    needs: rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: stellar/stellar-cli@v26.0.0
+
+      - name: stellar-cli is the pinned version
+        run: |
+          actual="$(stellar --version | head -n1)"
+          echo "installed: ${actual}; pinned: ${STELLAR_CLI_VERSION}"
+          echo "${actual}" | grep -qx "stellar ${STELLAR_CLI_VERSION} (.*)"
+
+      - name: Build every contract
+        run: stellar contract build
+
+      - name: sha256 of every wasm
+        run: |
+          cd target/wasm32v1-none/release
+          sha256sum *.wasm | tee "$GITHUB_WORKSPACE/wasm-sha256.txt"
+          {
+            echo "### wasm sha256 (${GITHUB_SHA::7})"
+            echo '~~~'
+            cat "$GITHUB_WORKSPACE/wasm-sha256.txt"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Deployed wasm is permanent. This build must still produce its exact
+      # bytes; a mismatch means the lock or the toolchain moved.
+      - name: Build reproduces the deployed escrow
+        run: |
+          cd target/wasm32v1-none/release
+          sha256sum -c "$GITHUB_WORKSPACE/deployed-wasm-hashes.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wasm-${{ github.sha }}
+          path: |
+            target/wasm32v1-none/release/*.wasm
+            wasm-sha256.txt
+          retention-days: 90
+
+  scripts:
+    name: keeper tests · address books
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Keeper tests (offline; all RPC and CLI calls faked)
+        run: |
+          python -m pip install --disable-pip-version-check "pytest==8.4.*"
+          python -m pytest -q scripts/tests
+      # Every C…/G… value in a book must be a valid strkey shape and every book
+      # must declare its network: the downstream drift gates trust both.
+      - name: Address books are well formed
+        run: |
+          python3 - <<'PY'
+          import json, re, sys
+          ok = True
+          for path, net in (("addresses.json", "testnet"), ("addresses.mainnet.json", "mainnet")):
+              book = json.load(open(path))
+              if book.get("network") != net:
+                  print(f"{path}: network is {book.get('network')!r}, expected {net!r}"); ok = False
+              for k, v in book.items():
+                  if isinstance(v, str) and v[:1].upper() in "CG" and len(v) == 56 and not re.fullmatch(r"[CG][A-Z2-7]{55}", v):
+                      print(f"{path}: {k} is not a strkey: {v}"); ok = False
+          sys.exit(0 if ok else 1)
+          PY
