@@ -56,6 +56,13 @@ jobs:
       - name: Test snapshots unchanged
         run: git diff --exit-code -- 'contract/*/test_snapshots/**'
 
+      # git diff ignores untracked files, so snapshots a test wrote but nobody
+      # committed (a new crate's, a new test's) would pass the step above.
+      - name: No uncommitted test snapshots
+        run: |
+          left="$(git status --porcelain --untracked-files=all -- 'contract/*/test_snapshots/**')"
+          if [ -n "${left}" ]; then echo "${left}"; echo "::error::commit these test snapshots"; exit 1; fi
+
   wasm:
     name: wasm build + sha256
     needs: rust
