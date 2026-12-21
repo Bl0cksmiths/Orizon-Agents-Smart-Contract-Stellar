@@ -7,7 +7,7 @@
 //! Ids are derived from the caller's inputs, never from a counter, so two
 //! transactions simulated against the same ledger never collide on a key.
 
-use orizon_escrow_v3_types::HoldState;
+use orizon_escrow_v3_types::{HoldReceipt, HoldState};
 use orizon_shared::ttl;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
@@ -352,6 +352,37 @@ impl PaymentEscrowV3 {
         read_auth(&env, &auth_id)
     }
 
+    pub fn hold(env: Env, hold_id: BytesN<32>) -> Result<Hold, Error> {
+        read_hold(&env, &hold_id)
+    }
+
+    /// Derived from `auth.holds`; no index is stored.
+    pub fn holds_of(env: Env, auth_id: BytesN<32>) -> Result<Vec<BytesN<32>>, Error> {
+        let auth = read_auth(&env, &auth_id)?;
+        let mut ids = Vec::new(&env);
+        for i in 0..auth.holds {
+            ids.push_back(hold_id(&env, &auth_id, i));
+        }
+        Ok(ids)
+    }
+
+    /// What ReputationLedger v3 cross-calls to check a rating.
+    pub fn receipt(env: Env, hold_id: BytesN<32>) -> Result<HoldReceipt, Error> {
+        let h = read_hold(&env, &hold_id)?;
+        Ok(HoldReceipt {
+            hold_id,
+            auth_id: h.auth_id,
+            job_id: h.job_id,
+            agent_id: h.agent_id,
+            owner: h.owner,
+            payer: h.payer,
+            amount: h.amount,
+            refunded: h.refunded,
+            state: h.state,
+            settled_at: h.settled_at,
+        })
+    }
+
     /// The id `authorize` would give `(payer, client_nonce)`.
     pub fn auth_id_of(env: Env, payer: Address, client_nonce: BytesN<16>) -> BytesN<32> {
         auth_id(&env, &payer, &client_nonce)
@@ -436,6 +467,17 @@ fn write_auth(env: &Env, id: &BytesN<32>, a: &AuthorizationV3) {
     let key = DataKey::Auth(id.clone());
     env.storage().persistent().set(&key, a);
     ttl::extend_persistent(env, &key);
+}
+
+fn read_hold(env: &Env, id: &BytesN<32>) -> Result<Hold, Error> {
+    let key = DataKey::Hold(id.clone());
+    let h = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    ttl::extend_persistent(env, &key);
+    Ok(h)
 }
 
 fn write_hold(env: &Env, id: &BytesN<32>, h: &Hold) {
