@@ -1,0 +1,11 @@
+[package]
+name = "orizon-escrow-v3-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }

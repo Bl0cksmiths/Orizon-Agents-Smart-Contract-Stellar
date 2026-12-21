@@ -44,6 +44,8 @@ Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 | `agent-registry` | ERC-8004-style identity, skills, price catalog |
 | `reputation-ledger` | decayed, value-weighted rating evidence per agent (v2) |
 | `payment-escrow` | x402-style USDC escrow (v2): custody at authorize, per-operator payouts at settle, payer reclaim |
+| `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Not yet deployed (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
+| `escrow-v3-types` | `HoldState` and `HoldReceipt`, shared by escrow v3 and ReputationLedger v3 (not a contract) |
 | `attestation-registry` | write-once workflow receipts (job_id → proof record) |
 
 Target: **Stellar mainnet** (production) + **testnet**, Protocol 22+. Payments settle in **USDC** via the Stellar Asset Contract (SEP-41).
@@ -113,8 +115,8 @@ Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json
 
 `.github/workflows/ci.yml` runs on every pull request to `main` and every push to it, in three jobs:
 
-- **fmt · clippy · test**: `cargo fmt --check`, `cargo clippy --locked` with warnings as errors, and `cargo test --locked --all`. The job then fails if the tests rewrote anything under `contract/*/test_snapshots`: a changed snapshot is a behaviour change and is committed with the code that caused it.
-- **wasm build + sha256**: `stellar contract build` on stellar-cli 26.0.0. The sha256 of every wasm goes to the job summary and a 90-day artifact. Then `sha256sum -c` against `deployed-wasm-hashes.txt` checks that the build still produces the exact escrow v2 bytes deployed on testnet.
+- **fmt · clippy · test**: `cargo fmt --check`, `cargo clippy --locked` with warnings as errors, and `cargo test --locked --all`. The job then fails if the tests rewrote anything under `contract/*/test_snapshots`, or wrote a snapshot nobody committed: a changed snapshot is a behaviour change and is committed with the code that caused it.
+- **wasm build + sha256**: `stellar contract build` on stellar-cli 26.0.0. The sha256 of every wasm goes to the job summary and a 90-day artifact. Then `sha256sum -c` against `deployed-wasm-hashes.txt` checks that the build still produces the exact escrow v2 bytes deployed on testnet. Last, the wasm budget tests (`cargo test --features wasm-budget`) run a 16-payout escrow v3 settle on the wasm just built and check it against testnet's per-transaction limits.
 - **keeper tests · address books**: the offline pytest for `scripts/extend_ttl.py`, and a check that both address books declare their network and hold only well-formed `C…`/`G…` strkeys.
 
 The build is pinned so its hashes can be re-derived. `rust-toolchain.toml` names Rust 1.95.0 exactly, the workflow pins stellar-cli 26.0.0 (keep it equal to your local `stellar --version`), and `Cargo.lock` is committed. `make wasm-hashes` prints the same table on your machine. Never run a bare `cargo update` here. A dependency moves only in its own PR, which shows the new wasm hashes and why they changed.
@@ -173,6 +175,8 @@ contract/
   agent-registry/
   reputation-ledger/
   payment-escrow/
+  payment-escrow-v3/      # held settlement, disputes, permissionless release
+  escrow-v3-types/        # HoldState, HoldReceipt (escrow v3 + ledger v3)
   attestation-registry/
 scripts/
   deploy_testnet.sh       # deploys everything, outputs addresses.json

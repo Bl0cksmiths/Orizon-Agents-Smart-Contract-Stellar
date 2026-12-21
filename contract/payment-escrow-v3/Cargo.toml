@@ -1,0 +1,21 @@
+[package]
+name = "orizon-payment-escrow-v3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Budget tests on the built wasm: `stellar contract build` first.
+wasm-budget = []
+
+[dependencies]
+soroban-sdk = { workspace = true }
+orizon-shared = { workspace = true }
+orizon-escrow-v3-types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+orizon-agent-registry = { path = "../agent-registry" }
