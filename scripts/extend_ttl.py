@@ -82,7 +82,9 @@ NETWORKS = {
 }
 
 # Address-book fields whose contracts only need their instance kept alive.
-INSTANCE_ONLY = {"asset_sac"}
+# Both are asset contracts we do not own: their persistent entries are every
+# holder's balance, which is not ours to pay rent on.
+INSTANCE_ONLY = {"asset_sac", "usdc_sac"}
 
 # XDR discriminants (Stellar-ledger-entries.x, Stellar-contract.x).
 LEDGER_ENTRY_CONTRACT_DATA = 6
