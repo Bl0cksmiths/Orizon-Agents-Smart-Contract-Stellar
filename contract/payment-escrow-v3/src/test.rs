@@ -14,8 +14,8 @@ use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
 use soroban_sdk::{
     symbol_short,
     testutils::{
-        Address as _, AuthorizedFunction, AuthorizedInvocation, IssuerFlags, Ledger as _,
-        LedgerInfo, MockAuth, MockAuthInvoke,
+        Address as _, AuthorizedFunction, AuthorizedInvocation, ContractEvents, Events as _,
+        IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke,
     },
     token, vec, Address, BytesN, ConversionError, Env, IntoVal, InvokeError, String, Symbol, Val,
     Vec,
@@ -369,4 +369,31 @@ fn authorize_rejects_bad_amounts_expiry_and_foreign_signers() {
             .try_authorize(&f.payer, &nonce(&f.env, 1), &f.label, &MAX, &EXPIRES),
     );
     assert_eq!(balances(&f), (FUND, 0, 0, 0));
+}
+
+// ── event shapes (frozen for the S2-12 ingester) ──────────────────────
+/// The escrow's events from the last invocation, compared whole, as v2's
+/// `settle_events_keep_charged_v1_shaped` does.
+fn escrow_events(f: &F) -> ContractEvents {
+    f.env.events().all().filter_by_contract(&f.escrow_id)
+}
+fn ev(f: &F, topics: Vec<Val>, data: Val) -> (Address, Vec<Val>, Val) {
+    (f.escrow_id.clone(), topics, data)
+}
+
+#[test]
+fn authorize_emits_authd_with_the_label_as_topic() {
+    let f = setup();
+    let a = authorize(&f);
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (symbol_short!("v3"), symbol_short!("authd"), f.label.clone()).into_val(&f.env),
+                (a, f.payer.clone(), MAX, EXPIRES).into_val(&f.env),
+            ),
+        ]
+    );
 }
