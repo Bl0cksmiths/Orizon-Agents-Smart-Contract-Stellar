@@ -297,6 +297,36 @@ impl PaymentEscrowV3 {
         Ok(ids)
     }
 
+    /// v2 semantics: the payer takes the whole custody back from an
+    /// authorization that was never settled, once `now > expires_at`.
+    /// Whichever of `settle` and `reclaim` lands first wins.
+    pub fn reclaim(env: Env, payer: Address, auth_id: BytesN<32>) -> Result<i128, Error> {
+        payer.require_auth();
+        let mut auth = read_auth(&env, &auth_id)?;
+        if auth.payer != payer {
+            return Err(Error::Unauthorized);
+        }
+        if auth.settled {
+            return Err(Error::Replay);
+        }
+        if auth.revoked {
+            return Err(Error::Revoked);
+        }
+        if env.ledger().timestamp() <= auth.expires_at {
+            return Err(Error::Locked);
+        }
+        auth.revoked = true;
+        write_auth(&env, &auth_id, &auth);
+        ttl::extend_instance(&env);
+
+        token(&env).transfer(&env.current_contract_address(), &payer, &auth.max_amount);
+        env.events().publish(
+            (V3, symbol_short!("reclaimd")),
+            (auth_id, payer, auth.max_amount),
+        );
+        Ok(auth.max_amount)
+    }
+
     // ── Views (a simulated read extends nothing on chain) ────────────
     pub fn authorization(env: Env, auth_id: BytesN<32>) -> Result<AuthorizationV3, Error> {
         read_auth(&env, &auth_id)
