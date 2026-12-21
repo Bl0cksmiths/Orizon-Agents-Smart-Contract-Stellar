@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "contract/shared",
+    "contract/escrow-v3-types",
     "contract/agent-registry",
     "contract/reputation-ledger",
     "contract/payment-escrow",
@@ -18,6 +19,7 @@ license = "MIT"
 [workspace.dependencies]
 soroban-sdk = "25.3.1"
 orizon-shared = { path = "contract/shared" }
+orizon-escrow-v3-types = { path = "contract/escrow-v3-types" }
 
 [profile.release]
 opt-level = "z"
