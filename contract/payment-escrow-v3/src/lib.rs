@@ -378,6 +378,29 @@ impl PaymentEscrowV3 {
         Ok((refund, paid))
     }
 
+    /// Anyone, once `now >= release_after`, on an undisputed hold: pays the
+    /// owner recorded at settle. No signature, so the sweeper needs no role.
+    /// Returns the amount paid.
+    pub fn release(env: Env, hold_id: BytesN<32>) -> Result<i128, Error> {
+        let mut hold = read_hold(&env, &hold_id)?;
+        if hold.state != HoldState::Held {
+            return Err(Error::BadState);
+        }
+        if env.ledger().timestamp() < hold.release_after {
+            return Err(Error::WindowOpen);
+        }
+        hold.state = HoldState::Released;
+        write_hold(&env, &hold_id, &hold);
+        ttl::extend_instance(&env);
+
+        token(&env).transfer(&env.current_contract_address(), &hold.owner, &hold.amount);
+        env.events().publish(
+            (V3, symbol_short!("released"), hold.agent_id),
+            (hold_id, hold.owner, hold.amount),
+        );
+        Ok(hold.amount)
+    }
+
     /// v2 semantics: the payer takes the whole custody back from an
     /// authorization that was never settled, once `now > expires_at`.
     /// Whichever of `settle` and `reclaim` lands first wins.
