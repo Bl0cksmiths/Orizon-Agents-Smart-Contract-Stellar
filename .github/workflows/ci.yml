@@ -100,6 +100,12 @@ jobs:
           cd target/wasm32v1-none/release
           sha256sum -c "$GITHUB_WORKSPACE/deployed-wasm-hashes.txt"
 
+      # R-16: settle cost measured on the wasm just built, against testnet's
+      # limits. contractimport! reads target/, so this runs after the build.
+      # Each crate with a wasm-budget feature adds its own -p here.
+      - name: Wasm budget tests (escrow v3)
+        run: cargo test --locked -p orizon-payment-escrow-v3 --features wasm-budget
+
       - uses: actions/upload-artifact@v4
         with:
           name: wasm-${{ github.sha }}
