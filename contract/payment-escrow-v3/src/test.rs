@@ -978,6 +978,44 @@ fn a_released_hold_can_be_neither_disputed_nor_resolved() {
     );
 }
 
+// ── invariants ────────────────────────────────────────────────────────
+/// Every way custody can leave: resolve (split), release, an empty settle's
+/// full return and a reclaim. Once all are done the escrow holds nothing and
+/// every unit is back with the payer or an owner.
+#[test]
+fn custody_is_conserved_across_every_path() {
+    let f = setup();
+    let (a, holds) = held(&f);
+    let (h0, h1) = (holds.get(0).unwrap(), holds.get(1).unwrap());
+    let empty = try_authorize(&f, 2, MAX, EXPIRES).unwrap().unwrap();
+    settle(&f, &empty, &Vec::new(&f.env));
+    let reclaimed = try_authorize(&f, 3, MAX, EXPIRES).unwrap().unwrap();
+
+    dispute(&f, &h0);
+    let (refund, paid) = resolve(&f, &h0, 3_333);
+    assert_eq!(refund + paid, PRICE_A);
+    set_time(&f.env, T0 + WINDOW);
+    try_release(&f, &h1).unwrap().unwrap();
+    try_reclaim_signed(&f, &f.payer, &f.payer, &reclaimed)
+        .unwrap()
+        .unwrap();
+
+    let (p, e, oa, ob) = balances(&f);
+    assert_eq!(e, 0);
+    assert_eq!(p + oa + ob, FUND);
+    assert_eq!((oa, ob), (paid, PRICE_B));
+    let auth = f.escrow.authorization(&a);
+    let mut held_total = 0;
+    for h in f.escrow.holds_of(&a).iter() {
+        let r = f.escrow.receipt(&h);
+        assert!(r.refunded <= r.amount);
+        held_total += r.amount;
+    }
+    // At settle: Σ holds + returned = max.
+    assert_eq!(held_total, auth.spent);
+    assert_eq!(held_total + (MAX - auth.spent), auth.max_amount);
+}
+
 // ── reclaim and roles ─────────────────────────────────────────────────
 #[test]
 fn reclaim_keeps_v2_semantics() {
