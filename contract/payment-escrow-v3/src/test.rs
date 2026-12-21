@@ -9,7 +9,7 @@
 
 extern crate std;
 
-use crate::{PaymentEscrowV3, PaymentEscrowV3Client};
+use crate::{PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
 use soroban_sdk::{
     symbol_short,
@@ -129,6 +129,46 @@ fn register_agent(env: &Env, registry_id: &Address, owner: &Address, id: &Symbol
         },
     }]);
     AgentRegistryClient::new(env, registry_id).register(owner, id, &name, &skills, &1i128);
+}
+
+/// A second escrow beside the fixture's, with its own window.
+fn register_escrow(f: &F, window_secs: u64) -> Address {
+    f.env.register(
+        PaymentEscrowV3,
+        (
+            f.admin.clone(),
+            f.token_id.clone(),
+            f.registry_id.clone(),
+            f.settler.clone(),
+            f.arbiter.clone(),
+            window_secs,
+        ),
+    )
+}
+
+// ── constructor ───────────────────────────────────────────────────────
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn constructor_refuses_a_zero_window() {
+    let f = setup();
+    register_escrow(&f, 0);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #4)")]
+fn constructor_refuses_a_window_over_thirty_days() {
+    let f = setup();
+    register_escrow(&f, MAX_WINDOW_SECS + 1);
+}
+
+#[test]
+fn constructor_accepts_a_thirty_day_window() {
+    let f = setup();
+    let id = register_escrow(&f, MAX_WINDOW_SECS);
+    assert_eq!(
+        PaymentEscrowV3Client::new(&f.env, &id).window_secs(),
+        MAX_WINDOW_SECS
+    );
 }
 
 // ── views ─────────────────────────────────────────────────────────────
