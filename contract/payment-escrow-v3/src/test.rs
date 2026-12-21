@@ -184,6 +184,9 @@ fn nonce(env: &Env, n: u8) -> BytesN<16> {
 fn job(env: &Env) -> BytesN<16> {
     BytesN::from_array(env, &[7u8; 16])
 }
+fn reason(env: &Env) -> BytesN<32> {
+    BytesN::from_array(env, &[9u8; 32])
+}
 fn payout(agent_id: &Symbol, amount: i128) -> Payout {
     Payout {
         agent_id: agent_id.clone(),
@@ -300,6 +303,23 @@ fn held(f: &F) -> (BytesN<32>, Vec<BytesN<32>>) {
     (a, h)
 }
 
+fn try_dispute_signed(f: &F, signer: &Address, payer: &Address, h: &BytesN<32>) -> TryResult<()> {
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "open_dispute",
+            args: (payer, h.clone(), reason(&f.env)).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    f.escrow.try_open_dispute(payer, h, &reason(&f.env))
+}
+fn dispute(f: &F, h: &BytesN<32>) {
+    try_dispute_signed(f, &f.payer, &f.payer, h)
+        .unwrap()
+        .unwrap()
+}
 fn try_reclaim_signed(
     f: &F,
     signer: &Address,
@@ -677,6 +697,78 @@ fn settle_to_an_unregistered_agent_fails_whole() {
     );
     assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
     assert!(!f.escrow.authorization(&a).settled);
+}
+
+// ── open_dispute ──────────────────────────────────────────────────────
+#[test]
+fn open_dispute_by_the_payer_inside_the_window() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h = holds.get(0).unwrap();
+    // The last second of the window.
+    set_time(&f.env, T0 + WINDOW - 1);
+    dispute(&f, &h);
+    assert_eq!(
+        f.env.auths(),
+        std::vec![(
+            f.payer.clone(),
+            invocation(
+                &f.escrow_id,
+                "open_dispute",
+                (&f.payer, h.clone(), reason(&f.env)).into_val(&f.env),
+                std::vec![],
+            )
+        )]
+    );
+    assert_eq!(f.escrow.hold(&h).state, HoldState::Disputed);
+    // Nothing moves until the arbiter resolves.
+    assert_eq!(
+        balances(&f),
+        (FUND - PRICE_A - PRICE_B, PRICE_A + PRICE_B, 0, 0)
+    );
+}
+
+#[test]
+fn open_dispute_refusals() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h = holds.get(0).unwrap();
+    // Signed by someone else, naming the payer: the host refuses.
+    assert_host_err(try_dispute_signed(&f, &f.stranger, &f.payer, &h));
+    // A stranger naming themselves: not the hold's payer.
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.stranger, &f.stranger, &h)),
+        Error::Unauthorized
+    );
+    // The settler is not the payer either.
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.settler, &f.settler, &h)),
+        Error::Unauthorized
+    );
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.payer, &f.payer, &missing)),
+        Error::NotFound
+    );
+    // At exactly release_after the window is closed.
+    set_time(&f.env, T0 + WINDOW);
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.payer, &f.payer, &h)),
+        Error::WindowClosed
+    );
+    assert_eq!(f.escrow.hold(&h).state, HoldState::Held);
+}
+
+#[test]
+fn open_dispute_twice_is_bad_state() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.payer, &f.payer, &h0)),
+        Error::BadState
+    );
 }
 
 // ── reclaim and roles ─────────────────────────────────────────────────
