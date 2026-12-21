@@ -300,6 +300,41 @@ fn held(f: &F) -> (BytesN<32>, Vec<BytesN<32>>) {
     (a, h)
 }
 
+fn try_reclaim_signed(
+    f: &F,
+    signer: &Address,
+    payer: &Address,
+    auth_id: &BytesN<32>,
+) -> TryResult<i128> {
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "reclaim",
+            args: (payer, auth_id.clone()).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    f.escrow.try_reclaim(payer, auth_id)
+}
+/// `signer` signs `set_settler` or `set_arbiter` (`setter`) for `new`.
+fn try_set_role_signed(f: &F, signer: &Address, setter: &str, new: &Address) -> TryResult<()> {
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: setter,
+            args: (new,).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    match setter {
+        "set_settler" => f.escrow.try_set_settler(new),
+        "set_arbiter" => f.escrow.try_set_arbiter(new),
+        other => panic!("not a role setter: {other}"),
+    }
+}
+
 /// A second escrow beside the fixture's, with its own window.
 fn register_escrow(f: &F, window_secs: u64) -> Address {
     f.env.register(
@@ -644,6 +679,123 @@ fn settle_to_an_unregistered_agent_fails_whole() {
     assert!(!f.escrow.authorization(&a).settled);
 }
 
+// ── reclaim and roles ─────────────────────────────────────────────────
+#[test]
+fn reclaim_keeps_v2_semantics() {
+    let f = setup();
+    let a = authorize(&f);
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.payer, &f.payer, &a)),
+        Error::Locked
+    );
+    // Still locked at exactly expires_at.
+    set_time(&f.env, EXPIRES);
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.payer, &f.payer, &a)),
+        Error::Locked
+    );
+    set_time(&f.env, EXPIRES + 1);
+    assert_eq!(
+        try_reclaim_signed(&f, &f.payer, &f.payer, &a)
+            .unwrap()
+            .unwrap(),
+        MAX
+    );
+    assert_eq!(f.env.auths()[0].0, f.payer);
+    assert_eq!(balances(&f), (FUND, 0, 0, 0));
+    assert!(f.escrow.authorization(&a).revoked);
+    // Reclaimed and settled are exclusive: the settle that comes late loses.
+    assert_eq!(
+        contract_err(try_settle_signed(
+            &f,
+            &f.settler,
+            &f.settler,
+            &a,
+            &Vec::new(&f.env)
+        )),
+        Error::Revoked
+    );
+}
+
+#[test]
+fn reclaim_refusals() {
+    let f = setup();
+    let a = authorize(&f);
+    set_time(&f.env, EXPIRES + 1);
+    // Signed by someone else, naming the payer: the host refuses.
+    assert_host_err(try_reclaim_signed(&f, &f.stranger, &f.payer, &a));
+    // A stranger naming themselves: not the authorization's payer.
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.stranger, &f.stranger, &a)),
+        Error::Unauthorized
+    );
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.payer, &f.payer, &missing)),
+        Error::NotFound
+    );
+    try_reclaim_signed(&f, &f.payer, &f.payer, &a)
+        .unwrap()
+        .unwrap();
+    // Twice.
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.payer, &f.payer, &a)),
+        Error::Revoked
+    );
+    // After a settle that landed first.
+    let b = try_authorize(&f, 2, MAX, EXPIRES + 10).unwrap().unwrap();
+    settle(&f, &b, &vec![&f.env, payout(&f.agent_a, PRICE_A)]);
+    set_time(&f.env, EXPIRES + 11);
+    assert_eq!(
+        contract_err(try_reclaim_signed(&f, &f.payer, &f.payer, &b)),
+        Error::Replay
+    );
+    assert_eq!(balances(&f), (FUND - PRICE_A, PRICE_A, 0, 0));
+}
+
+#[test]
+fn role_setters_need_the_admin() {
+    let f = setup();
+    let new = Address::generate(&f.env);
+    for setter in ["set_settler", "set_arbiter"] {
+        assert_host_err(try_set_role_signed(&f, &f.stranger, setter, &new));
+        assert_host_err(try_set_role_signed(&f, &f.settler, setter, &new));
+    }
+    assert_eq!(
+        (f.escrow.settler(), f.escrow.arbiter()),
+        (f.settler.clone(), f.arbiter.clone())
+    );
+    try_set_role_signed(&f, &f.admin, "set_settler", &new)
+        .unwrap()
+        .unwrap();
+    try_set_role_signed(&f, &f.admin, "set_arbiter", &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!((f.escrow.settler(), f.escrow.arbiter()), (new.clone(), new));
+}
+
+#[test]
+fn the_old_settler_is_refused_after_rotation() {
+    let f = setup();
+    let a = authorize(&f);
+    let new = Address::generate(&f.env);
+    try_set_role_signed(&f, &f.admin, "set_settler", &new)
+        .unwrap()
+        .unwrap();
+    let one = vec![&f.env, payout(&f.agent_a, PRICE_A)];
+    assert_eq!(
+        contract_err(try_settle_signed(&f, &f.settler, &f.settler, &a, &one)),
+        Error::Unauthorized
+    );
+    assert_eq!(
+        try_settle_signed(&f, &new, &new, &a, &one)
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
 // ── TTL ───────────────────────────────────────────────────────────────
 #[test]
 fn ttl_keeps_holds_live_through_the_window_plus_a_day() {
@@ -709,6 +861,62 @@ fn escrow_events(f: &F) -> ContractEvents {
 }
 fn ev(f: &F, topics: Vec<Val>, data: Val) -> (Address, Vec<Val>, Val) {
     (f.escrow_id.clone(), topics, data)
+}
+
+#[test]
+fn reclaim_emits_reclaimd() {
+    let f = setup();
+    let a = authorize(&f);
+    set_time(&f.env, EXPIRES + 1);
+    try_reclaim_signed(&f, &f.payer, &f.payer, &a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (symbol_short!("v3"), symbol_short!("reclaimd")).into_val(&f.env),
+                (a, f.payer.clone(), MAX).into_val(&f.env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn role_setters_emit_role_with_the_old_and_new_address() {
+    let f = setup();
+    let new = Address::generate(&f.env);
+    let v3 = symbol_short!("v3");
+    try_set_role_signed(&f, &f.admin, "set_settler", &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3.clone(), symbol_short!("role")).into_val(&f.env),
+                (symbol_short!("settler"), f.settler.clone(), new.clone()).into_val(&f.env),
+            ),
+        ]
+    );
+    try_set_role_signed(&f, &f.admin, "set_arbiter", &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3, symbol_short!("role")).into_val(&f.env),
+                (symbol_short!("arbiter"), f.arbiter.clone(), new).into_val(&f.env),
+            ),
+        ]
+    );
 }
 
 #[test]
