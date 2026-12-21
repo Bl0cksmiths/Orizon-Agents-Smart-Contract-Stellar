@@ -343,6 +343,11 @@ fn resolve(f: &F, h: &BytesN<32>, bps: u32) -> (i128, i128) {
         .unwrap()
         .unwrap()
 }
+/// `release` needs no signature at all: no auth entry is mocked.
+fn try_release(f: &F, h: &BytesN<32>) -> TryResult<i128, soroban_sdk::Error> {
+    f.env.mock_auths(&[]);
+    f.escrow.try_release(h)
+}
 fn try_reclaim_signed(
     f: &F,
     signer: &Address,
@@ -912,6 +917,51 @@ fn the_old_arbiter_is_refused_after_rotation() {
             .unwrap()
             .unwrap(),
         (PRICE_A / 2, PRICE_A / 2)
+    );
+}
+
+// ── release ───────────────────────────────────────────────────────────
+#[test]
+fn release_is_permissionless_after_the_window() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    assert_eq!(contract_err(try_release(&f, &h0)), Error::WindowOpen);
+    set_time(&f.env, T0 + WINDOW - 1);
+    assert_eq!(contract_err(try_release(&f, &h0)), Error::WindowOpen);
+    set_time(&f.env, T0 + WINDOW);
+    assert_eq!(try_release(&f, &h0).unwrap().unwrap(), PRICE_A);
+    assert!(f.env.auths().is_empty()); // nobody signed
+    assert_eq!(
+        balances(&f),
+        (FUND - PRICE_A - PRICE_B, PRICE_B, PRICE_A, 0)
+    );
+    assert_eq!(f.escrow.receipt(&h0).state, HoldState::Released);
+    // Twice.
+    assert_eq!(contract_err(try_release(&f, &h0)), Error::BadState);
+}
+
+#[test]
+fn release_of_an_unknown_hold_is_not_found() {
+    let f = setup();
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(contract_err(try_release(&f, &missing)), Error::NotFound);
+}
+
+#[test]
+fn a_released_hold_can_be_neither_disputed_nor_resolved() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    set_time(&f.env, T0 + WINDOW);
+    try_release(&f, &h0).unwrap().unwrap();
+    assert_eq!(
+        contract_err(try_dispute_signed(&f, &f.payer, &f.payer, &h0)),
+        Error::BadState
+    );
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 10_000)),
+        Error::BadState
     );
 }
 
