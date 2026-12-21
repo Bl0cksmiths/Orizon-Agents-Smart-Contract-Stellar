@@ -10,7 +10,7 @@
 use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol, Vec,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, Map, Symbol, Vec,
 };
 
 /// The registry's `owner_of`, the only cross-call `settle` makes.
@@ -234,11 +234,23 @@ impl PaymentEscrowV3 {
         write_auth(&env, &auth_id, &auth);
 
         let reg = registry::RegistryClient::new(&env, &role(&env, &DataKey::Registry));
+        // One owner_of per distinct agent (OD-D4): each cross-call re-loads
+        // the registry instance, whose `Ids` list grows with every
+        // registration.
+        let mut owners: Map<Symbol, Address> = Map::new(&env);
         let mut ids: Vec<BytesN<32>> = Vec::new(&env);
         for (i, p) in payouts.iter().enumerate() {
             let index = i as u32;
-            // An unregistered id traps here, and the whole settle reverts.
-            let owner = reg.owner_of(&p.agent_id);
+            let owner = match owners.get(p.agent_id.clone()) {
+                Some(o) => o,
+                None => {
+                    // An unregistered id fails here, reverting the whole
+                    // settle with the registry's NotFound (#2).
+                    let o = reg.owner_of(&p.agent_id);
+                    owners.set(p.agent_id.clone(), o.clone());
+                    o
+                }
+            };
             let id = hold_id(&env, &auth_id, index);
             let hold = Hold {
                 auth_id: auth_id.clone(),
