@@ -978,6 +978,99 @@ fn a_released_hold_can_be_neither_disputed_nor_resolved() {
     );
 }
 
+// ── issuer freezes (Circle's USDC issuer is auth-revocable) ───────────
+/// The SAC admin (the issuer) freezes or unfreezes `who`'s balance.
+fn set_authorized(f: &F, who: &Address, authorized: bool) {
+    f.env.mock_auths(&[MockAuth {
+        address: &f.sac_admin,
+        invoke: &MockAuthInvoke {
+            contract: &f.token_id,
+            fn_name: "set_authorized",
+            args: (who, authorized).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    token::StellarAssetClient::new(&f.env, &f.token_id).set_authorized(who, &authorized);
+}
+
+/// The SAC's `BalanceDeauthorizedError`. It comes back through the escrow's
+/// transfer as `Error(Contract, #11)`, the same number as v3's own
+/// WindowClosed, which neither `release` nor `resolve` ever returns.
+const SAC_BALANCE_DEAUTHORIZED: u32 = 11;
+
+fn assert_frozen<T: core::fmt::Debug, C: core::fmt::Debug>(r: TryResult<T, C>) {
+    assert_eq!(contract_err(r) as u32, SAC_BALANCE_DEAUTHORIZED);
+}
+
+#[test]
+fn release_reverts_whole_when_the_issuer_freezes_the_escrow() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    set_authorized(&f, &f.escrow_id, false);
+    set_time(&f.env, T0 + WINDOW);
+    assert_frozen(try_release(&f, &h0));
+    assert_eq!(f.escrow.hold(&h0).state, HoldState::Held);
+    // Nothing is lost: once unfrozen, the same release goes through.
+    set_authorized(&f, &f.escrow_id, true);
+    assert_eq!(try_release(&f, &h0).unwrap().unwrap(), PRICE_A);
+}
+
+#[test]
+fn resolve_reverts_whole_when_the_issuer_freezes_the_escrow() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    set_authorized(&f, &f.escrow_id, false);
+    assert_frozen(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 10_000));
+    let h = f.escrow.hold(&h0);
+    assert_eq!((h.state, h.refunded), (HoldState::Disputed, 0));
+}
+
+#[test]
+fn release_reverts_while_the_owner_is_frozen_then_succeeds() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    set_authorized(&f, &f.owner_a, false);
+    set_time(&f.env, T0 + WINDOW);
+    assert_frozen(try_release(&f, &h0));
+    assert_eq!(f.escrow.hold(&h0).state, HoldState::Held);
+    set_authorized(&f, &f.owner_a, true);
+    assert_eq!(try_release(&f, &h0).unwrap().unwrap(), PRICE_A);
+    assert_eq!(balances(&f).2, PRICE_A);
+}
+
+/// A partial refund pays the owner too, so a frozen owner blocks the
+/// payer's refund as well: the hold stays Disputed.
+#[test]
+fn resolve_partial_reverts_while_the_owner_is_frozen() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    set_authorized(&f, &f.owner_a, false);
+    assert_frozen(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 2_500));
+    let h = f.escrow.hold(&h0);
+    assert_eq!((h.state, h.refunded), (HoldState::Disputed, 0));
+    assert_eq!(balances(&f).0, FUND - PRICE_A - PRICE_B);
+}
+
+/// The arbiter's escape hatch: a full refund makes no owner transfer, so it
+/// works while the owner is frozen (OD-D3).
+#[test]
+fn resolve_full_refund_works_while_the_owner_is_frozen() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    set_authorized(&f, &f.owner_a, false);
+    assert_eq!(resolve(&f, &h0, 10_000), (PRICE_A, 0));
+    assert_eq!(f.escrow.hold(&h0).state, HoldState::Resolved);
+    assert_eq!(balances(&f), (FUND - PRICE_B, PRICE_B, 0, 0));
+}
+
 // ── invariants ────────────────────────────────────────────────────────
 /// Every way custody can leave: resolve (split), release, an empty settle's
 /// full return and a reclaim. Once all are done the escrow holds nothing and
