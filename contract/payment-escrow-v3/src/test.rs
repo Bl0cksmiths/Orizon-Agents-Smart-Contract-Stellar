@@ -14,7 +14,7 @@ use crate::{
     MAX_WINDOW_SECS,
 };
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
-use orizon_escrow_v3_types::HoldState;
+use orizon_escrow_v3_types::{HoldReceipt, HoldState};
 use orizon_shared::ttl::{DAY_IN_LEDGERS, EXTEND_TO};
 use soroban_sdk::{
     symbol_short,
@@ -793,6 +793,66 @@ fn the_old_settler_is_refused_after_rotation() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+// ── hold views ────────────────────────────────────────────────────────
+#[test]
+fn hold_holds_of_and_receipt_report_what_settle_stored() {
+    let f = setup();
+    let a = authorize(&f);
+    // Unsettled: an authorization with no holds yet.
+    assert_eq!(f.escrow.holds_of(&a), Vec::new(&f.env));
+    let holds = settle(
+        &f,
+        &a,
+        &vec![
+            &f.env,
+            payout(&f.agent_a, PRICE_A),
+            payout(&f.agent_b, PRICE_B),
+        ],
+    );
+    assert_eq!(f.escrow.holds_of(&a), holds);
+    for id in holds.iter() {
+        let h = stored_hold(&f, &id);
+        assert_eq!(f.escrow.hold(&id), h);
+        assert_eq!(
+            f.escrow.receipt(&id),
+            HoldReceipt {
+                hold_id: id.clone(),
+                auth_id: a.clone(),
+                job_id: job(&f.env),
+                agent_id: h.agent_id,
+                owner: h.owner,
+                payer: f.payer.clone(),
+                amount: h.amount,
+                refunded: 0,
+                state: HoldState::Held,
+                settled_at: T0,
+            }
+        );
+    }
+}
+
+#[test]
+fn views_of_unknown_ids_are_not_found() {
+    let f = setup();
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(
+        f.escrow.try_authorization(&missing).err().unwrap().unwrap(),
+        Error::NotFound
+    );
+    assert_eq!(
+        f.escrow.try_hold(&missing).err().unwrap().unwrap(),
+        Error::NotFound
+    );
+    assert_eq!(
+        f.escrow.try_holds_of(&missing).err().unwrap().unwrap(),
+        Error::NotFound
+    );
+    assert_eq!(
+        f.escrow.try_receipt(&missing).err().unwrap().unwrap(),
+        Error::NotFound
     );
 }
 
