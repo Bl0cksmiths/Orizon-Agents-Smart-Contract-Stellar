@@ -10,8 +10,21 @@
 use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
-    xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol, Vec,
 };
+
+/// The registry's `owner_of`, the only cross-call `settle` makes.
+mod registry {
+    use soroban_sdk::{contractclient, Address, Env, Symbol};
+    #[allow(dead_code)]
+    #[contractclient(name = "RegistryClient")]
+    pub trait Registry {
+        fn owner_of(env: Env, id: Symbol) -> Address;
+    }
+}
+
+/// Most payouts (and so Holds) one `settle` may carry.
+pub const MAX_PAYOUTS: u32 = 16;
 
 /// Longest dispute window the constructor accepts. Keeps
 /// `release_after + 1 day` well inside `ttl::EXTEND_TO` (180 days).
@@ -174,6 +187,99 @@ impl PaymentEscrowV3 {
         Ok(auth_id)
     }
 
+    /// Settler only, once per authorization. Writes one Hold per payout
+    /// (nothing is paid out yet) and returns the unspent remainder to the
+    /// payer now. An empty `payouts` is a full return. Allowed after
+    /// `expires_at` until the payer reclaims (v2 rule). Returns the hold ids
+    /// in `payouts` order.
+    pub fn settle(
+        env: Env,
+        caller: Address,
+        auth_id: BytesN<32>,
+        job_id: BytesN<16>,
+        payouts: Vec<Payout>,
+    ) -> Result<Vec<BytesN<32>>, Error> {
+        caller.require_auth();
+        if caller != role(&env, &DataKey::Settler) {
+            return Err(Error::Unauthorized);
+        }
+        let mut auth = read_auth(&env, &auth_id)?;
+        if auth.revoked {
+            return Err(Error::Revoked);
+        }
+        if auth.settled {
+            return Err(Error::Replay);
+        }
+        if payouts.len() > MAX_PAYOUTS {
+            return Err(Error::BadPayouts);
+        }
+        let mut sum: i128 = 0;
+        for p in payouts.iter() {
+            if p.amount <= 0 {
+                return Err(Error::BadAmount);
+            }
+            sum = sum.checked_add(p.amount).ok_or(Error::BadAmount)?;
+        }
+        if sum > auth.max_amount {
+            return Err(Error::Insufficient);
+        }
+        let returned = auth.max_amount - sum;
+        let now = env.ledger().timestamp();
+        let release_after = now.saturating_add(window(&env));
+
+        // Effects before interactions.
+        auth.spent = sum;
+        auth.settled = true;
+        auth.holds = payouts.len();
+        write_auth(&env, &auth_id, &auth);
+
+        let reg = registry::RegistryClient::new(&env, &role(&env, &DataKey::Registry));
+        let mut ids: Vec<BytesN<32>> = Vec::new(&env);
+        for (i, p) in payouts.iter().enumerate() {
+            let index = i as u32;
+            // An unregistered id traps here, and the whole settle reverts.
+            let owner = reg.owner_of(&p.agent_id);
+            let id = hold_id(&env, &auth_id, index);
+            let hold = Hold {
+                auth_id: auth_id.clone(),
+                job_id: job_id.clone(),
+                index,
+                agent_id: p.agent_id.clone(),
+                owner: owner.clone(),
+                payer: auth.payer.clone(),
+                amount: p.amount,
+                release_after,
+                settled_at: now,
+                state: HoldState::Held,
+                refunded: 0,
+            };
+            write_hold(&env, &id, &hold);
+            env.events().publish(
+                (V3, symbol_short!("held"), p.agent_id.clone()),
+                (
+                    id.clone(),
+                    auth_id.clone(),
+                    job_id.clone(),
+                    owner,
+                    auth.payer.clone(),
+                    p.amount,
+                    release_after,
+                ),
+            );
+            ids.push_back(id);
+        }
+
+        if returned > 0 {
+            token(&env).transfer(&env.current_contract_address(), &auth.payer, &returned);
+        }
+        // On every settle, even when nothing is returned.
+        env.events().publish(
+            (V3, symbol_short!("returned")),
+            (auth_id, auth.payer, returned),
+        );
+        Ok(ids)
+    }
+
     // ── Views (a simulated read extends nothing on chain) ────────────
     pub fn authorization(env: Env, auth_id: BytesN<32>) -> Result<AuthorizationV3, Error> {
         read_auth(&env, &auth_id)
@@ -247,6 +353,12 @@ fn write_auth(env: &Env, id: &BytesN<32>, a: &AuthorizationV3) {
     env.storage()
         .persistent()
         .set(&DataKey::Auth(id.clone()), a);
+}
+
+fn write_hold(env: &Env, id: &BytesN<32>, h: &Hold) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::Hold(id.clone()), h);
 }
 
 #[cfg(test)]
