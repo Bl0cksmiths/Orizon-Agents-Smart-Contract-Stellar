@@ -297,6 +297,36 @@ impl PaymentEscrowV3 {
         Ok(ids)
     }
 
+    /// The paying wallet disputes one hold, strictly before `release_after`.
+    /// `reason_hash` commits to the off-chain reason; only the arbiter can
+    /// move a Disputed hold, and it has no timeout (OD-D3).
+    pub fn open_dispute(
+        env: Env,
+        payer: Address,
+        hold_id: BytesN<32>,
+        reason_hash: BytesN<32>,
+    ) -> Result<(), Error> {
+        payer.require_auth();
+        let mut hold = read_hold(&env, &hold_id)?;
+        if hold.payer != payer {
+            return Err(Error::Unauthorized);
+        }
+        if hold.state != HoldState::Held {
+            return Err(Error::BadState);
+        }
+        if env.ledger().timestamp() >= hold.release_after {
+            return Err(Error::WindowClosed);
+        }
+        hold.state = HoldState::Disputed;
+        write_hold(&env, &hold_id, &hold);
+        ttl::extend_instance(&env);
+        env.events().publish(
+            (V3, symbol_short!("disputed"), hold.agent_id),
+            (hold_id, payer, reason_hash),
+        );
+        Ok(())
+    }
+
     /// v2 semantics: the payer takes the whole custody back from an
     /// authorization that was never settled, once `now > expires_at`.
     /// Whichever of `settle` and `reclaim` lands first wins.
