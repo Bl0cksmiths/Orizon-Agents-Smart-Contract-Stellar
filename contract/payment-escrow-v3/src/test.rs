@@ -18,8 +18,8 @@ use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
     symbol_short,
     testutils::{
-        Address as _, AuthorizedFunction, AuthorizedInvocation, ContractEvents, Events as _,
-        IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke,
+        Address as _, AuthorizedFunction, AuthorizedInvocation, ContractEvents, EnvTestConfig,
+        Events as _, IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke,
     },
     token, vec, Address, BytesN, ConversionError, Env, IntoVal, InvokeError, String, Symbol, Val,
     Vec,
@@ -57,7 +57,18 @@ struct F {
 }
 
 fn setup() -> F {
-    let env = Env::default();
+    setup_in(Env::default())
+}
+
+/// For the large-registry budget tests: a 1,100-agent world snapshots to
+/// over 5 MB, so these write no test snapshot.
+fn setup_without_snapshot() -> F {
+    setup_in(Env::new_with_config(EnvTestConfig {
+        capture_snapshot_at_drop: false,
+    }))
+}
+
+fn setup_in(env: Env) -> F {
     env.ledger().set(LedgerInfo {
         timestamp: T0,
         protocol_version: 25,
@@ -144,6 +155,25 @@ fn register_agent(env: &Env, registry_id: &Address, owner: &Address, id: &Symbol
         },
     }]);
     AgentRegistryClient::new(env, registry_id).register(owner, id, &name, &skills, &1i128);
+}
+
+/// Registers `ag_0` … `ag_{n-1}`, each with a fresh owner.
+fn register_agents(env: &Env, registry_id: &Address, n: u32) {
+    for i in 0..n {
+        let id = Symbol::new(env, &std::format!("ag_{i}"));
+        register_agent(env, registry_id, &Address::generate(env), &id);
+    }
+}
+/// 16 payouts over `ag_0` … `ag_{distinct-1}`, round-robin.
+fn sixteen_payouts(env: &Env, distinct: u32) -> Vec<Payout> {
+    let mut p = Vec::new(env);
+    for i in 0..MAX_PAYOUTS {
+        p.push_back(payout(
+            &Symbol::new(env, &std::format!("ag_{}", i % distinct)),
+            1_000,
+        ));
+    }
+    p
 }
 
 fn nonce(env: &Env, n: u8) -> BytesN<16> {
@@ -610,6 +640,39 @@ fn settle_to_an_unregistered_agent_fails_whole() {
     );
     assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
     assert!(!f.escrow.authorization(&a).settled);
+}
+
+// ── budget with a registry past testnet's size in 2026-12 ────────────
+/// Native code is not metered like wasm, so this is a regression guard on
+/// the host-side work (cross-calls, storage); the wasm-budget tests measure
+/// the built contracts against the network's limits.
+#[test]
+fn settle_of_sixteen_with_a_1100_agent_registry_fits() {
+    let f = setup_without_snapshot();
+    register_agents(&f.env, &f.registry_id, 1_100);
+
+    let a = authorize(&f);
+    f.env.cost_estimate().budget().reset_unlimited();
+    settle(&f, &a, &sixteen_payouts(&f.env, 16));
+    let r16 = f.env.cost_estimate().resources();
+    std::println!("settle x16 over 16 agents, 1,100-agent registry: {r16:?}");
+    assert!(
+        r16.instructions < 60_000_000,
+        "instructions {}",
+        r16.instructions
+    );
+
+    // The usual plan: at most 6 steps, so at most 6 distinct agents.
+    let b = try_authorize(&f, 2, MAX, EXPIRES).unwrap().unwrap();
+    f.env.cost_estimate().budget().reset_unlimited();
+    settle(&f, &b, &sixteen_payouts(&f.env, 6));
+    let r6 = f.env.cost_estimate().resources();
+    std::println!("settle x16 over 6 agents, 1,100-agent registry: {r6:?}");
+    assert!(
+        r6.instructions < 35_000_000,
+        "instructions {}",
+        r6.instructions
+    );
 }
 
 // ── event shapes (frozen for the S2-12 ingester) ──────────────────────
