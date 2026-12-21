@@ -18,3 +18,6 @@ impl PaymentEscrowV3 {
         3
     }
 }
+
+#[cfg(test)]
+mod test;
