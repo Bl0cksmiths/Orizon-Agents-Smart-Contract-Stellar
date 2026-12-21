@@ -305,7 +305,7 @@ fn try_reclaim_signed(
     signer: &Address,
     payer: &Address,
     auth_id: &BytesN<32>,
-) -> TryResult<i128> {
+) -> TryResult<i128, soroban_sdk::Error> {
     f.env.mock_auths(&[MockAuth {
         address: signer,
         invoke: &MockAuthInvoke {
