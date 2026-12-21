@@ -920,6 +920,19 @@ fn the_old_arbiter_is_refused_after_rotation() {
     );
 }
 
+#[test]
+fn a_disputed_hold_cannot_be_released_even_long_after_the_window() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    set_time(&f.env, T0 + 30 * WINDOW);
+    assert_eq!(contract_err(try_release(&f, &h0)), Error::BadState);
+    assert_eq!(f.escrow.hold(&h0).state, HoldState::Disputed);
+    // The arbiter can still resolve it.
+    assert_eq!(resolve(&f, &h0, 0), (0, PRICE_A));
+}
+
 // ── release ───────────────────────────────────────────────────────────
 #[test]
 fn release_is_permissionless_after_the_window() {
