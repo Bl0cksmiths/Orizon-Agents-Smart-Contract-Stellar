@@ -1171,6 +1171,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orizon-payment-escrow-v3"
+version = "0.1.0"
+dependencies = [
+ "orizon-agent-registry",
+ "orizon-escrow-v3-types",
+ "orizon-shared",
+ "soroban-sdk",
+]
+
+[[package]]
 name = "orizon-reputation-ledger"
 version = "0.1.0"
 dependencies = [
