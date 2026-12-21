@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: check build wasm-hashes test fmt clippy clean deploy-test deploy-main deploy-escrow-v2 ttl-check ttl-extend
+.PHONY: check build wasm-hashes test fmt clippy clean deploy-test deploy-main deploy-escrow-v2 preflight-escrow-v3 deploy-escrow-v3 ttl-check ttl-extend
 
 check:
 	cargo check --all
@@ -36,6 +36,19 @@ deploy-main:
 deploy-escrow-v2:
 	@test -n "$(SETTLER)" || { echo "usage: make deploy-escrow-v2 SETTLER=G... [SOURCE=admin]"; exit 1; }
 	SETTLER="$(SETTLER)" SOURCE="$(or $(SOURCE),admin)" bash scripts/deploy_escrow_v2.sh
+
+# ONE PaymentEscrow v3 instance on testnet (ASSET=xlm|usdc), beside v1/v2.
+# EXPECTED_SHA256 is the orizon_payment_escrow_v3.wasm line of the CI wasm
+# job summary for this commit. The pre-flight checks and simulates
+# everything and sends nothing; the deploy uploads once and creates the
+# instance, and adds its keys to addresses.json.
+preflight-escrow-v3:
+	@test -n "$(ASSET)" -a -n "$(EXPECTED_SHA256)" || { echo "usage: make preflight-escrow-v3 ASSET=xlm|usdc EXPECTED_SHA256=<ci sha256> [SOURCE=admin]"; exit 1; }
+	PREFLIGHT=yes ASSET="$(ASSET)" EXPECTED_SHA256="$(EXPECTED_SHA256)" SOURCE="$(or $(SOURCE),admin)" bash scripts/deploy_escrow_v3.sh
+
+deploy-escrow-v3:
+	@test -n "$(ASSET)" -a -n "$(EXPECTED_SHA256)" || { echo "usage: make deploy-escrow-v3 ASSET=xlm|usdc EXPECTED_SHA256=<ci sha256> [SOURCE=admin]"; exit 1; }
+	PREFLIGHT=no ASSET="$(ASSET)" EXPECTED_SHA256="$(EXPECTED_SHA256)" SOURCE="$(or $(SOURCE),admin)" bash scripts/deploy_escrow_v3.sh
 
 # Storage lifetimes (D-083). ttl-check only reads; ttl-extend pays rent from
 # SOURCE, a funded throwaway identity (no contract role needed).
