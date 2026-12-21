@@ -8,6 +8,7 @@
 //! transactions simulated against the same ledger never collide on a key.
 
 use orizon_escrow_v3_types::HoldState;
+use orizon_shared::ttl;
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
     xdr::ToXdr, Address, Bytes, BytesN, Env, Map, Symbol, Vec,
@@ -138,6 +139,7 @@ impl PaymentEscrowV3 {
         s.set(&DataKey::Settler, &settler);
         s.set(&DataKey::Arbiter, &arbiter);
         s.set(&DataKey::Window, &window_secs);
+        ttl::extend_instance(&env);
     }
 
     /// The payer moves `max_amount` into custody under one signature. The id
@@ -177,6 +179,8 @@ impl PaymentEscrowV3 {
             holds: 0,
         };
         write_auth(&env, &auth_id, &auth);
+        // TTL only: the instance stays read-only in the footprint.
+        ttl::extend_instance(&env);
 
         token(&env).transfer(&payer, env.current_contract_address(), &max_amount);
 
@@ -232,6 +236,7 @@ impl PaymentEscrowV3 {
         auth.settled = true;
         auth.holds = payouts.len();
         write_auth(&env, &auth_id, &auth);
+        ttl::extend_instance(&env);
 
         let reg = registry::RegistryClient::new(&env, &role(&env, &DataKey::Registry));
         // One owner_of per distinct agent (OD-D4): each cross-call re-loads
@@ -355,22 +360,26 @@ fn token(env: &Env) -> token::TokenClient<'_> {
 }
 
 fn read_auth(env: &Env, id: &BytesN<32>) -> Result<AuthorizationV3, Error> {
-    env.storage()
+    let key = DataKey::Auth(id.clone());
+    let a = env
+        .storage()
         .persistent()
-        .get(&DataKey::Auth(id.clone()))
-        .ok_or(Error::NotFound)
+        .get(&key)
+        .ok_or(Error::NotFound)?;
+    ttl::extend_persistent(env, &key);
+    Ok(a)
 }
 
 fn write_auth(env: &Env, id: &BytesN<32>, a: &AuthorizationV3) {
-    env.storage()
-        .persistent()
-        .set(&DataKey::Auth(id.clone()), a);
+    let key = DataKey::Auth(id.clone());
+    env.storage().persistent().set(&key, a);
+    ttl::extend_persistent(env, &key);
 }
 
 fn write_hold(env: &Env, id: &BytesN<32>, h: &Hold) {
-    env.storage()
-        .persistent()
-        .set(&DataKey::Hold(id.clone()), h);
+    let key = DataKey::Hold(id.clone());
+    env.storage().persistent().set(&key, h);
+    ttl::extend_persistent(env, &key);
 }
 
 #[cfg(test)]
