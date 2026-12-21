@@ -150,3 +150,8 @@ jobs:
                       print(f"{path}: {k} is not a strkey: {v}"); ok = False
           sys.exit(0 if ok else 1)
           PY
+      # OD-21d: a deployed hash the book records (payment_escrow_v3_wasm_sha256)
+      # must also be a deployed-wasm-hashes.txt line, with the same value, so
+      # the wasm job's `sha256sum -c` covers every recorded deploy.
+      - name: Book and deployed hashes agree
+        run: python3 scripts/check_wasm_hash_records.py
