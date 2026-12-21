@@ -6,6 +6,7 @@ members = [
     "contract/agent-registry",
     "contract/reputation-ledger",
     "contract/payment-escrow",
+    "contract/payment-escrow-v3",
     "contract/attestation-registry",
 ]
 
