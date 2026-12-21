@@ -175,6 +175,8 @@ contract/
   agent-registry/
   reputation-ledger/
   payment-escrow/
+  payment-escrow-v3/      # held settlement, disputes, permissionless release
+  escrow-v3-types/        # HoldState, HoldReceipt (escrow v3 + ledger v3)
   attestation-registry/
 scripts/
   deploy_testnet.sh       # deploys everything, outputs addresses.json
