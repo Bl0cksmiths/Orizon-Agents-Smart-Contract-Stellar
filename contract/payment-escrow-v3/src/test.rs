@@ -9,17 +9,26 @@
 
 extern crate std;
 
-use crate::{hold_id, PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
+use crate::{hold_id, Error, PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke},
-    token, vec, Address, BytesN, Env, IntoVal, String, Symbol,
+    testutils::{
+        Address as _, AuthorizedFunction, AuthorizedInvocation, IssuerFlags, Ledger as _,
+        LedgerInfo, MockAuth, MockAuthInvoke,
+    },
+    token, vec, Address, BytesN, ConversionError, Env, IntoVal, InvokeError, String, Symbol, Val,
+    Vec,
 };
 
 const T0: u64 = 1_000;
+const EXPIRES: u64 = 2_000;
 const WINDOW: u64 = 86_400;
 const FUND: i128 = 100_000_000;
+const MAX: i128 = 5_000_000;
+
+/// What a generated `try_*` client method returns.
+type TryResult<T, C = ConversionError> = Result<Result<T, C>, Result<Error, InvokeError>>;
 
 struct F {
     env: Env,
@@ -131,6 +140,68 @@ fn register_agent(env: &Env, registry_id: &Address, owner: &Address, id: &Symbol
     AgentRegistryClient::new(env, registry_id).register(owner, id, &name, &skills, &1i128);
 }
 
+fn nonce(env: &Env, n: u8) -> BytesN<16> {
+    BytesN::from_array(env, &[n; 16])
+}
+fn contract_err<T: core::fmt::Debug, C: core::fmt::Debug>(r: TryResult<T, C>) -> Error {
+    match r {
+        Err(Ok(e)) => e,
+        other => panic!("expected a contract error, got {other:?}"),
+    }
+}
+fn assert_host_err<T: core::fmt::Debug, C: core::fmt::Debug>(r: TryResult<T, C>) {
+    assert!(matches!(r, Err(Err(_))), "expected a host error, got {r:?}");
+}
+/// (payer, escrow, owner_a, owner_b)
+fn balances(f: &F) -> (i128, i128, i128, i128) {
+    (
+        f.token.balance(&f.payer),
+        f.token.balance(&f.escrow_id),
+        f.token.balance(&f.owner_a),
+        f.token.balance(&f.owner_b),
+    )
+}
+fn invocation(
+    c: &Address,
+    name: &str,
+    args: Vec<Val>,
+    subs: std::vec::Vec<AuthorizedInvocation>,
+) -> AuthorizedInvocation {
+    AuthorizedInvocation {
+        function: AuthorizedFunction::Contract((c.clone(), Symbol::new(c.env(), name), args)),
+        sub_invocations: subs,
+    }
+}
+
+// ── explicit auth trees ───────────────────────────────────────────────
+/// `signer` signs `authorize` for the fixture's payer, with the nested SAC
+/// transfer of `max` into custody.
+fn mock_authorize(f: &F, signer: &Address, n: u8, max: i128, exp: u64) {
+    let transfer = [MockAuthInvoke {
+        contract: &f.token_id,
+        fn_name: "transfer",
+        args: (&f.payer, &f.escrow_id, max).into_val(&f.env),
+        sub_invokes: &[],
+    }];
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "authorize",
+            args: (&f.payer, nonce(&f.env, n), f.label.clone(), max, exp).into_val(&f.env),
+            sub_invokes: &transfer,
+        },
+    }]);
+}
+fn try_authorize(f: &F, n: u8, max: i128, exp: u64) -> TryResult<BytesN<32>> {
+    mock_authorize(f, &f.payer, n, max, exp);
+    f.escrow
+        .try_authorize(&f.payer, &nonce(&f.env, n), &f.label, &max, &exp)
+}
+fn authorize(f: &F) -> BytesN<32> {
+    try_authorize(f, 1, MAX, EXPIRES).unwrap().unwrap()
+}
+
 /// A second escrow beside the fixture's, with its own window.
 fn register_escrow(f: &F, window_secs: u64) -> Address {
     f.env.register(
@@ -222,4 +293,80 @@ fn auth_and_hold_ids_match_the_golden_vector() {
         hex(&hold_id(&env, &a, 15)),
         "548b68fa147a3bf8b9542fe322e8482e98815793e561791b5ccf36580fbfe795"
     );
+}
+
+// ── authorize ─────────────────────────────────────────────────────────
+#[test]
+fn authorize_takes_custody_under_one_payer_signature() {
+    let f = setup();
+    let id = authorize(&f);
+    assert_eq!(
+        f.env.auths(),
+        std::vec![(
+            f.payer.clone(),
+            invocation(
+                &f.escrow_id,
+                "authorize",
+                (&f.payer, nonce(&f.env, 1), f.label.clone(), MAX, EXPIRES).into_val(&f.env),
+                std::vec![invocation(
+                    &f.token_id,
+                    "transfer",
+                    (&f.payer, &f.escrow_id, MAX).into_val(&f.env),
+                    std::vec![]
+                )],
+            )
+        )]
+    );
+    assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
+    assert_eq!(id, f.escrow.auth_id_of(&f.payer, &nonce(&f.env, 1)));
+    let auth = f.escrow.authorization(&id);
+    assert_eq!(
+        (auth.payer, auth.max_amount, auth.spent, auth.expires_at),
+        (f.payer.clone(), MAX, 0, EXPIRES)
+    );
+    assert!(!auth.settled && !auth.revoked);
+}
+
+#[test]
+fn authorize_reusing_a_nonce_is_already_exists() {
+    let f = setup();
+    authorize(&f);
+    assert_eq!(
+        contract_err(try_authorize(&f, 1, MAX, EXPIRES)),
+        Error::AlreadyExists
+    );
+    assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
+    try_authorize(&f, 2, MAX, EXPIRES).unwrap().unwrap();
+}
+
+#[test]
+fn authorize_writes_no_instance_entry() {
+    let f = setup();
+    f.env.cost_estimate().budget().reset_default();
+    authorize(&f);
+    // Auth + the payer's and the escrow's SAC balances + the payer's auth
+    // nonce (address credentials in tests; a source-account signer has none).
+    // v2's authorize writes one more: the instance, which holds its Nonce.
+    assert_eq!(f.env.cost_estimate().resources().write_entries, 4);
+}
+
+#[test]
+fn authorize_rejects_bad_amounts_expiry_and_foreign_signers() {
+    let f = setup();
+    assert_eq!(
+        contract_err(try_authorize(&f, 1, 0, EXPIRES)),
+        Error::BadAmount
+    );
+    assert_eq!(
+        contract_err(try_authorize(&f, 1, -1, EXPIRES)),
+        Error::BadAmount
+    );
+    assert_eq!(contract_err(try_authorize(&f, 1, MAX, T0)), Error::Expired);
+    // Signed by someone else, naming the payer: the host refuses.
+    mock_authorize(&f, &f.stranger, 1, MAX, EXPIRES);
+    assert_host_err(
+        f.escrow
+            .try_authorize(&f.payer, &nonce(&f.env, 1), &f.label, &MAX, &EXPIRES),
+    );
+    assert_eq!(balances(&f), (FUND, 0, 0, 0));
 }
