@@ -327,6 +327,26 @@ impl PaymentEscrowV3 {
         Ok(auth.max_amount)
     }
 
+    /// Admin only. The settler can be rotated without a redeploy.
+    pub fn set_settler(env: Env, new_settler: Address) -> Result<(), Error> {
+        set_role(
+            &env,
+            DataKey::Settler,
+            symbol_short!("settler"),
+            new_settler,
+        )
+    }
+
+    /// Admin only. A rotated arbiter can no longer resolve.
+    pub fn set_arbiter(env: Env, new_arbiter: Address) -> Result<(), Error> {
+        set_role(
+            &env,
+            DataKey::Arbiter,
+            symbol_short!("arbiter"),
+            new_arbiter,
+        )
+    }
+
     // ── Views (a simulated read extends nothing on chain) ────────────
     pub fn authorization(env: Env, auth_id: BytesN<32>) -> Result<AuthorizationV3, Error> {
         read_auth(&env, &auth_id)
@@ -387,6 +407,18 @@ fn window(env: &Env) -> u64 {
 
 fn token(env: &Env) -> token::TokenClient<'_> {
     token::TokenClient::new(env, &role(env, &DataKey::Token))
+}
+
+/// The only instance write outside the constructor.
+#[allow(deprecated)]
+fn set_role(env: &Env, key: DataKey, name: Symbol, new: Address) -> Result<(), Error> {
+    role(env, &DataKey::Admin).require_auth();
+    let old = role(env, &key);
+    env.storage().instance().set(&key, &new);
+    ttl::extend_instance(env);
+    env.events()
+        .publish((V3, symbol_short!("role")), (name, old, new));
+    Ok(())
 }
 
 fn read_auth(env: &Env, id: &BytesN<32>) -> Result<AuthorizationV3, Error> {
