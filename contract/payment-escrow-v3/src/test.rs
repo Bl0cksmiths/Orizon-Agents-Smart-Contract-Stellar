@@ -1425,3 +1425,114 @@ fn authorize_emits_authd_with_the_label_as_topic() {
         ]
     );
 }
+
+#[test]
+fn settle_emits_held_per_payout_then_returned() {
+    let f = setup();
+    let a = authorize(&f);
+    let holds = settle(&f, &a, &vec![&f.env, payout(&f.agent_a, PRICE_A)]);
+    let v3 = symbol_short!("v3");
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3.clone(), symbol_short!("held"), f.agent_a.clone()).into_val(&f.env),
+                (
+                    holds.get(0).unwrap(),
+                    a.clone(),
+                    job(&f.env),
+                    f.owner_a.clone(),
+                    f.payer.clone(),
+                    PRICE_A,
+                    T0 + WINDOW
+                )
+                    .into_val(&f.env),
+            ),
+            ev(
+                &f,
+                (v3, symbol_short!("returned")).into_val(&f.env),
+                (a, f.payer.clone(), MAX - PRICE_A).into_val(&f.env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn settle_emits_returned_even_when_nothing_is_returned() {
+    let f = setup();
+    let a = authorize(&f);
+    let holds = settle(&f, &a, &vec![&f.env, payout(&f.agent_a, MAX)]);
+    let v3 = symbol_short!("v3");
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3.clone(), symbol_short!("held"), f.agent_a.clone()).into_val(&f.env),
+                (
+                    holds.get(0).unwrap(),
+                    a.clone(),
+                    job(&f.env),
+                    f.owner_a.clone(),
+                    f.payer.clone(),
+                    MAX,
+                    T0 + WINDOW
+                )
+                    .into_val(&f.env),
+            ),
+            ev(
+                &f,
+                (v3, symbol_short!("returned")).into_val(&f.env),
+                (a, f.payer.clone(), 0i128).into_val(&f.env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn dispute_resolve_and_release_event_shapes() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let (h0, h1) = (holds.get(0).unwrap(), holds.get(1).unwrap());
+    let v3 = symbol_short!("v3");
+    dispute(&f, &h0);
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3.clone(), symbol_short!("disputed"), f.agent_a.clone()).into_val(&f.env),
+                (h0.clone(), f.payer.clone(), reason(&f.env)).into_val(&f.env)
+            )
+        ]
+    );
+    resolve(&f, &h0, 5_000);
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3.clone(), symbol_short!("resolved"), f.agent_a.clone()).into_val(&f.env),
+                (h0, PRICE_A / 2, PRICE_A / 2, reason(&f.env)).into_val(&f.env)
+            )
+        ]
+    );
+    set_time(&f.env, T0 + WINDOW);
+    try_release(&f, &h1).unwrap().unwrap();
+    assert_eq!(
+        escrow_events(&f),
+        vec![
+            &f.env,
+            ev(
+                &f,
+                (v3, symbol_short!("released"), f.agent_b.clone()).into_val(&f.env),
+                (h1, f.owner_b.clone(), PRICE_B).into_val(&f.env)
+            )
+        ]
+    );
+}
