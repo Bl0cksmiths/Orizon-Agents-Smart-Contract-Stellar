@@ -9,8 +9,8 @@
 
 use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, BytesN, Env,
-    Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, xdr::ToXdr, Address,
+    Bytes, BytesN, Env, Symbol,
 };
 
 /// Longest dispute window the constructor accepts. Keeps
@@ -124,6 +124,11 @@ impl PaymentEscrowV3 {
         s.set(&DataKey::Window, &window_secs);
     }
 
+    /// The id `authorize` would give `(payer, client_nonce)`.
+    pub fn auth_id_of(env: Env, payer: Address, client_nonce: BytesN<16>) -> BytesN<32> {
+        auth_id(&env, &payer, &client_nonce)
+    }
+
     pub fn version(_env: Env) -> u32 {
         3
     }
@@ -142,6 +147,22 @@ impl PaymentEscrowV3 {
     pub fn token(env: Env) -> Address {
         role(&env, &DataKey::Token)
     }
+}
+
+// ── ids ──────────────────────────────────────────────────────────────
+/// `sha256(ScVal::Address(payer) XDR || client_nonce)`. The XDR is the
+/// ScVal-wrapped address: 44 bytes for a G-address.
+pub fn auth_id(env: &Env, payer: &Address, client_nonce: &BytesN<16>) -> BytesN<32> {
+    let mut pre: Bytes = payer.clone().to_xdr(env);
+    pre.append(&Bytes::from(client_nonce.clone()));
+    env.crypto().sha256(&pre).to_bytes()
+}
+
+/// `sha256(auth_id || index as u32 big-endian)`.
+pub fn hold_id(env: &Env, auth_id: &BytesN<32>, index: u32) -> BytesN<32> {
+    let mut pre = Bytes::from(auth_id.clone());
+    pre.extend_from_array(&index.to_be_bytes());
+    env.crypto().sha256(&pre).to_bytes()
 }
 
 // ── storage ──────────────────────────────────────────────────────────
