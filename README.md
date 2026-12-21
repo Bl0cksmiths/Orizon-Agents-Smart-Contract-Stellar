@@ -111,6 +111,9 @@ make build         # stellar contract build → target/wasm32v1-none/release/*.w
 make deploy-test   # deploys all four to testnet; writes addresses.json
 make deploy-main   # deploys all four to mainnet (CONFIRM_MAINNET=yes guard); writes addresses.mainnet.json
 make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; adds payment_escrow_v2 to addresses.json
+make preflight-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>  # checks and simulates one escrow v3 deploy; sends nothing
+make deploy-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>     # deploys one escrow v3 instance (ASSET=xlm|usdc); adds its keys to addresses.json
+scripts/smoke_escrow_v3.sh authorize usdc   # held settle and release smoke: register-agent, authorize, settle, release, show (DRY_RUN=yes simulates)
 ```
 
 Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json` for mainnet) are committed on purpose, not gitignored. They are the record of what is deployed, so a redeploy that changes a contract id shows up as a diff (see `.gitignore`).
