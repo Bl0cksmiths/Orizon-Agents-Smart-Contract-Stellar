@@ -203,7 +203,9 @@ stateDiagram-v2
 - Every move out of the wrong state is BadState (13), including "twice".
 - **A Disputed hold has no timeout.** It waits for the arbiter (OD-D3: the
   arbiter answers within 72 h, with an alert at 48 h). The release sweeper
-  must skip a hold whose `release` returns BadState, without retrying it.
+  skips a Disputed hold without retrying it. Because a failed SAC transfer
+  can also come back as #13 (see Errors), it reads `hold().state` before
+  deciding: Disputed, Released or Resolved means skip; Held means retry.
 
 ## Errors (u32, CANON numbering)
 
@@ -310,7 +312,7 @@ settles on the USDC instance.
   entries listed in the restore footprint that simulation fills in, at a fee;
   the keeper (`scripts/extend_ttl.py`) also covers it.
 
-## Invariants (each has a test)
+## Invariants
 
 1. **Custody is conserved.** At settle, Σ hold amounts + returned =
    `max_amount`; over a hold's life, refund + paid = amount; once every hold
@@ -323,7 +325,11 @@ settles on the USDC instance.
 5. **One terminal move per hold**, and settled XOR reclaimed per authorization.
 6. **Money leaves only to** `hold.payer`, `hold.owner` (recorded at settle) or
    `auth.payer`.
-7. **No instance write** outside the constructor and the role setters.
+7. **No instance write** outside the constructor and the role setters (by
+   review; measured for `authorize` and `settle`, which write 4 and 20
+   entries, none of them the instance).
+
+1–6 each have a test.
 
 ## The release path
 
@@ -335,8 +341,10 @@ settles on the USDC instance.
    that lands at or after `release_after` is WindowClosed.
 3. From `release_after` on, anyone may `release` the hold. The backend's
    sweeper calls it from any funded account, with no contract role. A
-   WindowOpen answer means it is early; BadState means the hold is disputed
-   or already done, so it is never retried.
+   WindowOpen answer means it is early. On #11 or #13 the sweeper reads
+   `hold().state` first: Disputed, Released or Resolved is skipped for good;
+   a hold still Held means the transfer failed (a frozen or trustline-less
+   balance) and is retried later.
 4. A disputed hold waits for the arbiter's `resolve`, however long that takes.
 
 **Ledger time under protocol 30.** Testnet and mainnet run protocol 30.
