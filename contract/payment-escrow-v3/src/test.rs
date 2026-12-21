@@ -1,0 +1,154 @@
+#![cfg(test)]
+//! PaymentEscrow v3 tests.
+//!
+//! No test here uses `mock_all_auths*`, as in the v2 suite: every call,
+//! set-up included, runs in enforcing mode with its exact authorization tree
+//! in `env.mock_auths`, against a real Stellar Asset Contract and the real
+//! AgentRegistry, and the money paths assert the recorded tree with
+//! `env.auths()`.
+
+extern crate std;
+
+use crate::{PaymentEscrowV3, PaymentEscrowV3Client};
+use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
+use soroban_sdk::{
+    symbol_short,
+    testutils::{Address as _, IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke},
+    token, vec, Address, Env, IntoVal, String, Symbol,
+};
+
+const T0: u64 = 1_000;
+const WINDOW: u64 = 86_400;
+const FUND: i128 = 100_000_000;
+
+struct F {
+    env: Env,
+    admin: Address,
+    settler: Address,
+    arbiter: Address,
+    payer: Address,
+    stranger: Address,
+    owner_a: Address,
+    owner_b: Address,
+    agent_a: Symbol,
+    agent_b: Symbol,
+    label: Symbol,
+    sac_admin: Address,
+    token_id: Address,
+    token: token::TokenClient<'static>,
+    registry_id: Address,
+    escrow_id: Address,
+    escrow: PaymentEscrowV3Client<'static>,
+}
+
+fn setup() -> F {
+    let env = Env::default();
+    env.ledger().set(LedgerInfo {
+        timestamp: T0,
+        protocol_version: 25,
+        sequence_number: 100,
+        network_id: [0; 32],
+        base_reserve: 10,
+        min_temp_entry_ttl: 16,
+        min_persistent_entry_ttl: 500_000,
+        max_entry_ttl: 3_110_400,
+    });
+    let admin = Address::generate(&env);
+    let settler = Address::generate(&env);
+    let arbiter = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let owner_a = Address::generate(&env);
+    let owner_b = Address::generate(&env);
+
+    // A real Stellar Asset Contract (XLM and Circle USDC are both SACs).
+    // Circle's USDC issuer can freeze balances, so the issuer here can too.
+    let sac_admin = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(sac_admin.clone());
+    sac.issuer().set_flag(IssuerFlags::RevocableFlag);
+    let token_id = sac.address();
+    env.mock_auths(&[MockAuth {
+        address: &sac_admin,
+        invoke: &MockAuthInvoke {
+            contract: &token_id,
+            fn_name: "mint",
+            args: (&payer, FUND).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    token::StellarAssetClient::new(&env, &token_id).mint(&payer, &FUND);
+
+    let registry_id = env.register(AgentRegistry, (admin.clone(),));
+    let agent_a = symbol_short!("copy_v3");
+    let agent_b = symbol_short!("code_v1");
+    register_agent(&env, &registry_id, &owner_a, &agent_a);
+    register_agent(&env, &registry_id, &owner_b, &agent_b);
+
+    let escrow_id = env.register(
+        PaymentEscrowV3,
+        (
+            admin.clone(),
+            token_id.clone(),
+            registry_id.clone(),
+            settler.clone(),
+            arbiter.clone(),
+            WINDOW,
+        ),
+    );
+    F {
+        label: Symbol::new(&env, "pln_0a1b2c3d"),
+        token: token::TokenClient::new(&env, &token_id),
+        escrow: PaymentEscrowV3Client::new(&env, &escrow_id),
+        env,
+        admin,
+        settler,
+        arbiter,
+        payer,
+        stranger,
+        owner_a,
+        owner_b,
+        agent_a,
+        agent_b,
+        sac_admin,
+        token_id,
+        registry_id,
+        escrow_id,
+    }
+}
+
+fn register_agent(env: &Env, registry_id: &Address, owner: &Address, id: &Symbol) {
+    let name = String::from_str(env, "agent");
+    let skills = vec![env, symbol_short!("skill")];
+    env.mock_auths(&[MockAuth {
+        address: owner,
+        invoke: &MockAuthInvoke {
+            contract: registry_id,
+            fn_name: "register",
+            args: (owner, id.clone(), name.clone(), skills.clone(), 1i128).into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    AgentRegistryClient::new(env, registry_id).register(owner, id, &name, &skills, &1i128);
+}
+
+// ── views ─────────────────────────────────────────────────────────────
+#[test]
+fn views_report_version_window_and_roles() {
+    let f = setup();
+    assert_eq!(f.escrow.version(), 3);
+    assert_eq!(f.escrow.window_secs(), WINDOW);
+    assert_eq!(
+        (
+            f.escrow.admin(),
+            f.escrow.settler(),
+            f.escrow.arbiter(),
+            f.escrow.token()
+        ),
+        (
+            f.admin.clone(),
+            f.settler.clone(),
+            f.arbiter.clone(),
+            f.token_id.clone()
+        )
+    );
+}
