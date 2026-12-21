@@ -1536,3 +1536,130 @@ fn dispute_resolve_and_release_event_shapes() {
         ]
     );
 }
+
+// ── the same settle, measured on the built wasm of both contracts ─────
+// `stellar contract build` first, then `cargo test --features wasm-budget`:
+// `contractimport!` reads the wasm at compile time, so a clean checkout
+// still compiles without the feature.
+#[cfg(feature = "wasm-budget")]
+mod wasm_escrow {
+    soroban_sdk::contractimport!(
+        file = "../../target/wasm32v1-none/release/orizon_payment_escrow_v3.wasm"
+    );
+}
+#[cfg(feature = "wasm-budget")]
+mod wasm_registry {
+    soroban_sdk::contractimport!(
+        file = "../../target/wasm32v1-none/release/orizon_agent_registry.wasm"
+    );
+}
+
+/// Testnet's per-transaction limits on 2026-12-21 (protocol 30), read with
+/// `stellar network settings`. Memory is the one a settle can reach.
+#[cfg(feature = "wasm-budget")]
+const NETWORK_INSTRUCTIONS: i64 = 400_000_000;
+#[cfg(feature = "wasm-budget")]
+const NETWORK_MEM_BYTES: i64 = 41_943_040;
+/// The 1,100-agent regression guard's tighter memory bound.
+#[cfg(feature = "wasm-budget")]
+const GUARD_MEM_BYTES: i64 = 30 * 1024 * 1024;
+
+/// A 1,100-agent registry, 16 payouts over 6 agents (a 6-step plan): the
+/// regression guard.
+#[cfg(feature = "wasm-budget")]
+#[test]
+fn wasm_settle_of_sixteen_with_a_1100_agent_registry() {
+    wasm_settle(1_100, 6, GUARD_MEM_BYTES);
+}
+
+/// The registry's size on testnet today (1,740 ids), 6 distinct payees,
+/// against the network's own memory limit.
+#[cfg(feature = "wasm-budget")]
+#[test]
+fn wasm_settle_of_sixteen_with_a_1740_agent_registry() {
+    wasm_settle(1_740, 6, NETWORK_MEM_BYTES);
+}
+
+/// Sixteen distinct payees over a small registry. (The test host keeps every
+/// registered entry in memory, which inflates large-registry runs.)
+#[cfg(feature = "wasm-budget")]
+#[test]
+fn wasm_settle_of_sixteen_distinct_payees() {
+    wasm_settle(20, 16, GUARD_MEM_BYTES);
+}
+
+#[cfg(feature = "wasm-budget")]
+fn wasm_settle(agents: u32, distinct: u32, mem_limit: i64) {
+    let f = setup_without_snapshot();
+    let registry_id = f.env.register(wasm_registry::WASM, (f.admin.clone(),));
+    register_agents(&f.env, &registry_id, agents);
+    let escrow_id = f.env.register(
+        wasm_escrow::WASM,
+        (
+            f.admin.clone(),
+            f.token_id.clone(),
+            registry_id.clone(),
+            f.settler.clone(),
+            f.arbiter.clone(),
+            WINDOW,
+        ),
+    );
+    let escrow = wasm_escrow::Client::new(&f.env, &escrow_id);
+
+    let transfer = [MockAuthInvoke {
+        contract: &f.token_id,
+        fn_name: "transfer",
+        args: (&f.payer, &escrow_id, MAX).into_val(&f.env),
+        sub_invokes: &[],
+    }];
+    f.env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &MockAuthInvoke {
+            contract: &escrow_id,
+            fn_name: "authorize",
+            args: (&f.payer, nonce(&f.env, 1), f.label.clone(), MAX, EXPIRES).into_val(&f.env),
+            sub_invokes: &transfer,
+        },
+    }]);
+    let a = escrow.authorize(&f.payer, &nonce(&f.env, 1), &f.label, &MAX, &EXPIRES);
+
+    let mut p: Vec<wasm_escrow::Payout> = Vec::new(&f.env);
+    for q in sixteen_payouts(&f.env, distinct).iter() {
+        p.push_back(wasm_escrow::Payout {
+            agent_id: q.agent_id,
+            amount: q.amount,
+        });
+    }
+    f.env.mock_auths(&[MockAuth {
+        address: &f.settler,
+        invoke: &MockAuthInvoke {
+            contract: &escrow_id,
+            fn_name: "settle",
+            args: (&f.settler, a.clone(), job(&f.env), p.clone()).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    f.env.cost_estimate().budget().reset_unlimited();
+    let holds = escrow.settle(&f.settler, &a, &job(&f.env), &p);
+    let r = f.env.cost_estimate().resources();
+    std::println!(
+        "wasm settle x16 over {distinct:>2} agents, {agents:>5}-agent registry: \
+         instructions={} mem_bytes={} write_entries={} write_bytes={} events={}",
+        r.instructions,
+        r.mem_bytes,
+        r.write_entries,
+        r.write_bytes,
+        r.contract_events_size_bytes
+    );
+    assert_eq!(holds.len(), MAX_PAYOUTS);
+    assert!(
+        r.instructions < NETWORK_INSTRUCTIONS,
+        "instructions {}",
+        r.instructions
+    );
+    assert!(
+        r.mem_bytes < mem_limit,
+        "mem_bytes {} >= {mem_limit}",
+        r.mem_bytes
+    );
+}
