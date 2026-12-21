@@ -15,9 +15,11 @@ use crate::{
 };
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
 use orizon_escrow_v3_types::HoldState;
+use orizon_shared::ttl::{DAY_IN_LEDGERS, EXTEND_TO};
 use soroban_sdk::{
     symbol_short,
     testutils::{
+        storage::{Instance as _, Persistent as _},
         Address as _, AuthorizedFunction, AuthorizedInvocation, ContractEvents, EnvTestConfig,
         Events as _, IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke,
     },
@@ -640,6 +642,30 @@ fn settle_to_an_unregistered_agent_fails_whole() {
     );
     assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
     assert!(!f.escrow.authorization(&a).settled);
+}
+
+// ── TTL ───────────────────────────────────────────────────────────────
+#[test]
+fn ttl_keeps_holds_live_through_the_window_plus_a_day() {
+    let f = setup();
+    let (a, holds) = held(&f);
+    let extend_to = f.env.storage().max_ttl().min(EXTEND_TO);
+    let (hold_ttl, auth_ttl, instance_ttl) = f.env.as_contract(&f.escrow_id, || {
+        let s = f.env.storage();
+        (
+            s.persistent()
+                .get_ttl(&DataKey::Hold(holds.get(0).unwrap())),
+            s.persistent().get_ttl(&DataKey::Auth(a.clone())),
+            s.instance().get_ttl(),
+        )
+    });
+    // Ledgers close every 5 s.
+    let window_ledgers = (WINDOW / 5) as u32;
+    assert!(hold_ttl >= window_ledgers + DAY_IN_LEDGERS);
+    assert_eq!(
+        (hold_ttl, auth_ttl, instance_ttl),
+        (extend_to, extend_to, extend_to)
+    );
 }
 
 // ── budget with a registry past testnet's size in 2026-12 ────────────
