@@ -81,6 +81,37 @@ Deploy v2 alone on testnet, beside the existing contracts (reuses the registry a
 make deploy-escrow-v2 SETTLER=G...        # SOURCE=admin by default; the source's address becomes the escrow admin
 ```
 
+### PaymentEscrow v3 on testnet
+
+Two instances of one wasm: `payment_escrow_v3_xlm` on the native SAC and `payment_escrow_v3_usdc` on Circle's testnet USDC SAC, both beside v1 and v2. Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md).
+
+`scripts/deploy_escrow_v3.sh` deploys one instance per run. `EXPECTED_SHA256` is the `orizon_payment_escrow_v3.wasm` line of the CI `wasm` job summary for the commit being deployed. Before anything is sent, the script checks:
+
+- the token: the native SAC must be the book's `asset_sac`; the USDC SAC is derived again and must be `CBIELTK6…DAMA`, answering `name()` with Circle's asset;
+- the role keys: admin is `SOURCE`'s address and must be the book's `admin` (v3 has no `set_admin`, so it is permanent), settler is `orizon-testnet-settler` (the live platform key, the book's v2 settler), arbiter is `orizon-arbiter`, and all three differ;
+- the window (1 s to 30 days, default 86,400), and that a second instance shares the first's roles, window, wasm hash and asset keys in the book;
+- that the local build's sha256 equals `EXPECTED_SHA256`.
+
+It then uploads the wasm once (skipped when the code is already on chain), creates the instance with `deploy --wasm-hash` (the constructor runs inside that transaction, so there is no separate init), verifies `version`, `window_secs`, `admin`, `settler`, `arbiter` and `token` by simulation and the on-chain wasm's sha256, and only then adds the keys to `addresses.json`. `make preflight-escrow-v3` runs the same checks, then simulates the upload (and the create, once the code is on chain) and sends nothing.
+
+```bash
+make preflight-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>
+make deploy-escrow-v3    ASSET=xlm EXPECTED_SHA256=<ci sha256>
+make deploy-escrow-v3    ASSET=usdc EXPECTED_SHA256=<ci sha256>
+```
+
+After the deploys, add `<sha256>  orizon_payment_escrow_v3.wasm` to `deployed-wasm-hashes.txt`. CI then fails any change to the v3 bytes, and `scripts/check_wasm_hash_records.py` fails CI if that line and the book's `payment_escrow_v3_wasm_sha256` disagree. Never run `make deploy-test` once v2 or v3 is recorded: `deploy_testnet.sh` rewrites `addresses.json` and would drop their keys.
+
+`scripts/smoke_escrow_v3.sh` runs a held settle and release with team wallets only. Each submit prints one JSON line with the transaction hash, its Stellar Expert link and its ledger; `DRY_RUN=yes` simulates instead and sends nothing.
+
+```bash
+scripts/smoke_escrow_v3.sh register-agent              # once: s2_v3_smoke, owned by orizon-v3-agent-owner
+scripts/smoke_escrow_v3.sh authorize usdc              # orizon-usdc-payer puts 1 USDC into custody → auth_id
+scripts/smoke_escrow_v3.sh settle usdc <auth_id>       # orizon-testnet-settler holds 0.8 for 24 h; 0.2 goes back → hold_id
+scripts/smoke_escrow_v3.sh release usdc <hold_id>      # orizon-load-sink, once the window closed (refused before)
+scripts/smoke_escrow_v3.sh show usdc <hold_id>         # hold() and receipt(), read only
+```
+
 ## One-time setup
 
 ```bash
