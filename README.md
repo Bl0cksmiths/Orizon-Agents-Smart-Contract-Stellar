@@ -218,9 +218,13 @@ contract/
   attestation-registry/
 scripts/
   deploy_testnet.sh       # deploys everything, outputs addresses.json
+  deploy_escrow_v2.sh     # PaymentEscrow v2 alone, beside the rest
+  deploy_escrow_v3.sh     # one PaymentEscrow v3 instance per asset (pre-flight with PREFLIGHT=yes)
+  smoke_escrow_v3.sh      # held settle and release on escrow v3, JSON lines out
+  check_wasm_hash_records.py  # book and deployed-wasm-hashes.txt agree (CI)
   fund_accounts.sh        # friendbot for local test accounts
   extend_ttl.py           # storage-lifetime keeper (dry run by default)
-  tests/                  # pytest for extend_ttl.py (offline, all I/O faked)
+  tests/                  # pytest for the scripts (offline, all I/O faked)
 ```
 
 MVP contracts are **not upgradable**. Re-deploy on logic changes.
