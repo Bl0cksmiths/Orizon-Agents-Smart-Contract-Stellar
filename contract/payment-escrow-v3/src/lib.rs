@@ -9,8 +9,8 @@
 
 use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, panic_with_error, xdr::ToXdr, Address,
-    Bytes, BytesN, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, symbol_short, token,
+    xdr::ToXdr, Address, Bytes, BytesN, Env, Symbol,
 };
 
 /// Longest dispute window the constructor accepts. Keeps
@@ -96,9 +96,12 @@ pub enum Error {
     BadBps = 14,
 }
 
+const V3: Symbol = symbol_short!("v3");
+
 #[contract]
 pub struct PaymentEscrowV3;
 
+#[allow(deprecated)] // env.events().publish, as v2: topics stay tuple-shaped, as CANON lists them
 #[contractimpl]
 impl PaymentEscrowV3 {
     /// `window_secs` is the dispute window every hold gets at settle:
@@ -122,6 +125,58 @@ impl PaymentEscrowV3 {
         s.set(&DataKey::Settler, &settler);
         s.set(&DataKey::Arbiter, &arbiter);
         s.set(&DataKey::Window, &window_secs);
+    }
+
+    /// The payer moves `max_amount` into custody under one signature. The id
+    /// is `sha256(payer.to_xdr() || client_nonce)`: computable off-chain
+    /// before signing, and identical in simulation and execution.
+    pub fn authorize(
+        env: Env,
+        payer: Address,
+        client_nonce: BytesN<16>,
+        label: Symbol,
+        max_amount: i128,
+        expires_at: u64,
+    ) -> Result<BytesN<32>, Error> {
+        payer.require_auth();
+        if max_amount <= 0 {
+            return Err(Error::BadAmount);
+        }
+        if expires_at <= env.ledger().timestamp() {
+            return Err(Error::Expired);
+        }
+        let auth_id = auth_id(&env, &payer, &client_nonce);
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Auth(auth_id.clone()))
+        {
+            return Err(Error::AlreadyExists);
+        }
+        let auth = AuthorizationV3 {
+            payer: payer.clone(),
+            label: label.clone(),
+            max_amount,
+            spent: 0,
+            expires_at,
+            revoked: false,
+            settled: false,
+            holds: 0,
+        };
+        write_auth(&env, &auth_id, &auth);
+
+        token(&env).transfer(&payer, env.current_contract_address(), &max_amount);
+
+        env.events().publish(
+            (V3, symbol_short!("authd"), label),
+            (auth_id.clone(), payer, max_amount, expires_at),
+        );
+        Ok(auth_id)
+    }
+
+    // ── Views (a simulated read extends nothing on chain) ────────────
+    pub fn authorization(env: Env, auth_id: BytesN<32>) -> Result<AuthorizationV3, Error> {
+        read_auth(&env, &auth_id)
     }
 
     /// The id `authorize` would give `(payer, client_nonce)`.
@@ -175,6 +230,23 @@ fn window(env: &Env) -> u64 {
         .instance()
         .get(&DataKey::Window)
         .expect("window must be set")
+}
+
+fn token(env: &Env) -> token::TokenClient<'_> {
+    token::TokenClient::new(env, &role(env, &DataKey::Token))
+}
+
+fn read_auth(env: &Env, id: &BytesN<32>) -> Result<AuthorizationV3, Error> {
+    env.storage()
+        .persistent()
+        .get(&DataKey::Auth(id.clone()))
+        .ok_or(Error::NotFound)
+}
+
+fn write_auth(env: &Env, id: &BytesN<32>, a: &AuthorizationV3) {
+    env.storage()
+        .persistent()
+        .set(&DataKey::Auth(id.clone()), a);
 }
 
 #[cfg(test)]
