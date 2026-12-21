@@ -9,8 +9,12 @@
 
 extern crate std;
 
-use crate::{hold_id, Error, PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
+use crate::{
+    hold_id, DataKey, Error, Hold, PaymentEscrowV3, PaymentEscrowV3Client, Payout, MAX_PAYOUTS,
+    MAX_WINDOW_SECS,
+};
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
+use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
     symbol_short,
     testutils::{
@@ -26,6 +30,8 @@ const EXPIRES: u64 = 2_000;
 const WINDOW: u64 = 86_400;
 const FUND: i128 = 100_000_000;
 const MAX: i128 = 5_000_000;
+const PRICE_A: i128 = 1_200_000;
+const PRICE_B: i128 = 800_000;
 
 /// What a generated `try_*` client method returns.
 type TryResult<T, C = ConversionError> = Result<Result<T, C>, Result<Error, InvokeError>>;
@@ -143,6 +149,28 @@ fn register_agent(env: &Env, registry_id: &Address, owner: &Address, id: &Symbol
 fn nonce(env: &Env, n: u8) -> BytesN<16> {
     BytesN::from_array(env, &[n; 16])
 }
+fn job(env: &Env) -> BytesN<16> {
+    BytesN::from_array(env, &[7u8; 16])
+}
+fn payout(agent_id: &Symbol, amount: i128) -> Payout {
+    Payout {
+        agent_id: agent_id.clone(),
+        amount,
+    }
+}
+fn set_time(env: &Env, t: u64) {
+    env.ledger().with_mut(|li| li.timestamp = t);
+}
+/// The Hold record as stored, read without going through the contract.
+fn stored_hold(f: &F, id: &BytesN<32>) -> Hold {
+    f.env.as_contract(&f.escrow_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .get(&DataKey::Hold(id.clone()))
+            .expect("hold is stored")
+    })
+}
 fn contract_err<T: core::fmt::Debug, C: core::fmt::Debug>(r: TryResult<T, C>) -> Error {
     match r {
         Err(Ok(e)) => e,
@@ -200,6 +228,44 @@ fn try_authorize(f: &F, n: u8, max: i128, exp: u64) -> TryResult<BytesN<32>> {
 }
 fn authorize(f: &F) -> BytesN<32> {
     try_authorize(f, 1, MAX, EXPIRES).unwrap().unwrap()
+}
+
+fn try_settle_signed(
+    f: &F,
+    signer: &Address,
+    caller: &Address,
+    auth_id: &BytesN<32>,
+    p: &Vec<Payout>,
+) -> TryResult<Vec<BytesN<32>>> {
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "settle",
+            args: (caller, auth_id.clone(), job(&f.env), p.clone()).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    f.escrow.try_settle(caller, auth_id, &job(&f.env), p)
+}
+fn settle(f: &F, auth_id: &BytesN<32>, p: &Vec<Payout>) -> Vec<BytesN<32>> {
+    try_settle_signed(f, &f.settler, &f.settler, auth_id, p)
+        .unwrap()
+        .unwrap()
+}
+/// Authorize MAX, settle A = 1.2 and B = 0.8; returns (auth_id, hold ids).
+fn held(f: &F) -> (BytesN<32>, Vec<BytesN<32>>) {
+    let a = authorize(f);
+    let h = settle(
+        f,
+        &a,
+        &vec![
+            &f.env,
+            payout(&f.agent_a, PRICE_A),
+            payout(&f.agent_b, PRICE_B),
+        ],
+    );
+    (a, h)
 }
 
 /// A second escrow beside the fixture's, with its own window.
@@ -369,6 +435,181 @@ fn authorize_rejects_bad_amounts_expiry_and_foreign_signers() {
             .try_authorize(&f.payer, &nonce(&f.env, 1), &f.label, &MAX, &EXPIRES),
     );
     assert_eq!(balances(&f), (FUND, 0, 0, 0));
+}
+
+// ── settle → holds ────────────────────────────────────────────────────
+#[test]
+fn settle_holds_each_payout_and_returns_only_the_remainder() {
+    let f = setup();
+    let (a, holds) = held(&f);
+    // Ids in payout order, derived from the authorization.
+    assert_eq!(
+        holds,
+        vec![&f.env, hold_id(&f.env, &a, 0), hold_id(&f.env, &a, 1)]
+    );
+    // Nothing paid out yet: both payouts sit in custody.
+    assert_eq!(
+        balances(&f),
+        (FUND - PRICE_A - PRICE_B, PRICE_A + PRICE_B, 0, 0)
+    );
+    assert_eq!(
+        stored_hold(&f, &holds.get(0).unwrap()),
+        Hold {
+            auth_id: a.clone(),
+            job_id: job(&f.env),
+            index: 0,
+            agent_id: f.agent_a.clone(),
+            owner: f.owner_a.clone(),
+            payer: f.payer.clone(),
+            amount: PRICE_A,
+            release_after: T0 + WINDOW,
+            settled_at: T0,
+            state: HoldState::Held,
+            refunded: 0,
+        }
+    );
+    let h1 = stored_hold(&f, &holds.get(1).unwrap());
+    assert_eq!(
+        (h1.index, h1.owner, h1.amount),
+        (1, f.owner_b.clone(), PRICE_B)
+    );
+    let auth = f.escrow.authorization(&a);
+    assert!(auth.settled);
+    assert_eq!((auth.spent, auth.holds), (PRICE_A + PRICE_B, 2));
+}
+
+#[test]
+fn settle_signed_only_by_the_settler_no_sub_invocations() {
+    let f = setup();
+    let a = authorize(&f);
+    settle(&f, &a, &vec![&f.env, payout(&f.agent_a, PRICE_A)]);
+    assert_eq!(f.env.auths().len(), 1);
+    assert_eq!(f.env.auths()[0].0, f.settler);
+    assert!(f.env.auths()[0].1.sub_invocations.is_empty());
+}
+
+#[test]
+fn settle_refusals() {
+    let f = setup();
+    let a = authorize(&f);
+    let one = vec![&f.env, payout(&f.agent_a, PRICE_A)];
+    // A stranger naming themselves: not the settler.
+    assert_eq!(
+        contract_err(try_settle_signed(&f, &f.stranger, &f.stranger, &a, &one)),
+        Error::Unauthorized
+    );
+    // Signed by someone else, naming the settler: the host refuses.
+    assert_host_err(try_settle_signed(&f, &f.stranger, &f.settler, &a, &one));
+    assert_eq!(
+        contract_err(try_settle_signed(
+            &f,
+            &f.settler,
+            &f.settler,
+            &a,
+            &vec![&f.env, payout(&f.agent_a, 0)]
+        )),
+        Error::BadAmount
+    );
+    assert_eq!(
+        contract_err(try_settle_signed(
+            &f,
+            &f.settler,
+            &f.settler,
+            &a,
+            &vec![&f.env, payout(&f.agent_a, MAX + 1)]
+        )),
+        Error::Insufficient
+    );
+    // Two payouts whose sum overflows i128.
+    assert_eq!(
+        contract_err(try_settle_signed(
+            &f,
+            &f.settler,
+            &f.settler,
+            &a,
+            &vec![&f.env, payout(&f.agent_a, i128::MAX), payout(&f.agent_b, 1)]
+        )),
+        Error::BadAmount
+    );
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(
+        contract_err(try_settle_signed(
+            &f, &f.settler, &f.settler, &missing, &one
+        )),
+        Error::NotFound
+    );
+    assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
+    settle(&f, &a, &one);
+    assert_eq!(
+        contract_err(try_settle_signed(&f, &f.settler, &f.settler, &a, &one)),
+        Error::Replay
+    );
+}
+
+#[test]
+fn settle_after_expiry_is_still_allowed() {
+    let f = setup();
+    let a = authorize(&f);
+    set_time(&f.env, EXPIRES + 1);
+    let holds = settle(&f, &a, &vec![&f.env, payout(&f.agent_a, PRICE_A)]);
+    // The window starts at settle, not at authorize.
+    assert_eq!(
+        stored_hold(&f, &holds.get(0).unwrap()).release_after,
+        EXPIRES + 1 + WINDOW
+    );
+}
+
+#[test]
+fn settle_with_no_payouts_returns_everything_and_holds_nothing() {
+    let f = setup();
+    let a = authorize(&f);
+    assert_eq!(settle(&f, &a, &Vec::new(&f.env)).len(), 0);
+    assert_eq!(balances(&f), (FUND, 0, 0, 0));
+    let auth = f.escrow.authorization(&a);
+    assert!(auth.settled);
+    assert_eq!((auth.spent, auth.holds), (0, 0));
+}
+
+#[test]
+fn settle_accepts_sixteen_payouts_and_refuses_seventeen() {
+    let f = setup();
+    let a = authorize(&f);
+    let mut p = Vec::new(&f.env);
+    for _ in 0..MAX_PAYOUTS {
+        p.push_back(payout(&f.agent_a, 1_000));
+    }
+    let mut p17 = p.clone();
+    p17.push_back(payout(&f.agent_b, 1_000));
+    assert_eq!(
+        contract_err(try_settle_signed(&f, &f.settler, &f.settler, &a, &p17)),
+        Error::BadPayouts
+    );
+    f.env.cost_estimate().budget().reset_default();
+    assert_eq!(settle(&f, &a, &p).len(), 16);
+    let r = f.env.cost_estimate().resources();
+    std::println!("settle x16: {:?}", r);
+    // 16 holds + the authorization + 2 SAC balances + the settler's auth
+    // nonce. No instance entry.
+    assert_eq!(r.write_entries, 16 + 1 + 2 + 1);
+}
+
+#[test]
+fn settle_to_an_unregistered_agent_fails_whole() {
+    let f = setup();
+    let a = authorize(&f);
+    let bad = vec![
+        &f.env,
+        payout(&f.agent_a, PRICE_A),
+        payout(&symbol_short!("nobody"), 1),
+    ];
+    // The registry's own NotFound (#2) comes back through the cross-call and
+    // reverts the whole settle: nothing is held, nothing returned.
+    assert_eq!(
+        contract_err(try_settle_signed(&f, &f.settler, &f.settler, &a, &bad)),
+        Error::NotFound
+    );
+    assert_eq!(balances(&f), (FUND - MAX, MAX, 0, 0));
+    assert!(!f.escrow.authorization(&a).settled);
 }
 
 // ── event shapes (frozen for the S2-12 ingester) ──────────────────────
