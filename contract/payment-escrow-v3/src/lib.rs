@@ -9,8 +9,13 @@
 
 use orizon_escrow_v3_types::HoldState;
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, Address, BytesN, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, panic_with_error, Address, BytesN, Env,
+    Symbol,
 };
+
+/// Longest dispute window the constructor accepts. Keeps
+/// `release_after + 1 day` well inside `ttl::EXTEND_TO` (180 days).
+pub const MAX_WINDOW_SECS: u64 = 30 * 86_400;
 
 #[contracttype]
 pub enum DataKey {
@@ -96,9 +101,59 @@ pub struct PaymentEscrowV3;
 
 #[contractimpl]
 impl PaymentEscrowV3 {
+    /// `window_secs` is the dispute window every hold gets at settle:
+    /// 1 second to 30 days, else BadAmount. There is no `set_admin`.
+    pub fn __constructor(
+        env: Env,
+        admin: Address,
+        token: Address,
+        registry: Address,
+        settler: Address,
+        arbiter: Address,
+        window_secs: u64,
+    ) {
+        if window_secs == 0 || window_secs > MAX_WINDOW_SECS {
+            panic_with_error!(&env, Error::BadAmount);
+        }
+        let s = env.storage().instance();
+        s.set(&DataKey::Admin, &admin);
+        s.set(&DataKey::Token, &token);
+        s.set(&DataKey::Registry, &registry);
+        s.set(&DataKey::Settler, &settler);
+        s.set(&DataKey::Arbiter, &arbiter);
+        s.set(&DataKey::Window, &window_secs);
+    }
+
     pub fn version(_env: Env) -> u32 {
         3
     }
+    pub fn window_secs(env: Env) -> u64 {
+        window(&env)
+    }
+    pub fn admin(env: Env) -> Address {
+        role(&env, &DataKey::Admin)
+    }
+    pub fn settler(env: Env) -> Address {
+        role(&env, &DataKey::Settler)
+    }
+    pub fn arbiter(env: Env) -> Address {
+        role(&env, &DataKey::Arbiter)
+    }
+    pub fn token(env: Env) -> Address {
+        role(&env, &DataKey::Token)
+    }
+}
+
+// ── storage ──────────────────────────────────────────────────────────
+fn role(env: &Env, key: &DataKey) -> Address {
+    env.storage().instance().get(key).expect("role must be set")
+}
+
+fn window(env: &Env) -> u64 {
+    env.storage()
+        .instance()
+        .get(&DataKey::Window)
+        .expect("window must be set")
 }
 
 #[cfg(test)]
