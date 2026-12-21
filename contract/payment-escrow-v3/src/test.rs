@@ -1,8 +1,8 @@
 #![cfg(test)]
 //! PaymentEscrow v3 tests.
 //!
-//! No test here uses `mock_all_auths*`, as in the v2 suite: every call,
-//! set-up included, runs in enforcing mode with its exact authorization tree
+//! No test here mocks every authorization at once, as in the v2 suite: every
+//! call, set-up included, runs in enforcing mode with its exact authorization tree
 //! in `env.mock_auths`, against a real Stellar Asset Contract and the real
 //! AgentRegistry, and the money paths assert the recorded tree with
 //! `env.auths()`.
