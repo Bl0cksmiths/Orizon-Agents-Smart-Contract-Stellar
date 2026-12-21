@@ -9,12 +9,12 @@
 
 extern crate std;
 
-use crate::{PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
+use crate::{hold_id, PaymentEscrowV3, PaymentEscrowV3Client, MAX_WINDOW_SECS};
 use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
 use soroban_sdk::{
     symbol_short,
     testutils::{Address as _, IssuerFlags, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke},
-    token, vec, Address, Env, IntoVal, String, Symbol,
+    token, vec, Address, BytesN, Env, IntoVal, String, Symbol,
 };
 
 const T0: u64 = 1_000;
@@ -190,5 +190,36 @@ fn views_report_version_window_and_roles() {
             f.arbiter.clone(),
             f.token_id.clone()
         )
+    );
+}
+
+// ── ids ───────────────────────────────────────────────────────────────
+/// The vector `docs/escrow-v3-interface.md` publishes; the backend's Python
+/// twin must produce the same bytes.
+#[test]
+fn auth_and_hold_ids_match_the_golden_vector() {
+    let env = Env::default();
+    let payer = Address::from_str(
+        &env,
+        "GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV",
+    );
+    let a = crate::auth_id(&env, &payer, &BytesN::from_array(&env, &[0x11; 16]));
+    let hex = |b: &BytesN<32>| {
+        b.to_array()
+            .iter()
+            .map(|x| std::format!("{x:02x}"))
+            .collect::<std::string::String>()
+    };
+    assert_eq!(
+        hex(&a),
+        "69674817df02349835cafafe3a53ff863ae97c1e0a59806f640afd69d919f958"
+    );
+    assert_eq!(
+        hex(&hold_id(&env, &a, 0)),
+        "0f7b02617ee4b59856059046456fe1d2ab2826ed01e9eefa8edc52371511685f"
+    );
+    assert_eq!(
+        hex(&hold_id(&env, &a, 15)),
+        "548b68fa147a3bf8b9542fe322e8482e98815793e561791b5ccf36580fbfe795"
     );
 }
