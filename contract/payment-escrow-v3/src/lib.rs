@@ -30,6 +30,8 @@ pub const MAX_PAYOUTS: u32 = 16;
 /// Longest dispute window the constructor accepts. Keeps
 /// `release_after + 1 day` well inside `ttl::EXTEND_TO` (180 days).
 pub const MAX_WINDOW_SECS: u64 = 30 * 86_400;
+/// Basis points in a whole hold: `refund_bps = BPS` refunds all of it.
+pub const BPS: u32 = 10_000;
 
 #[contracttype]
 pub enum DataKey {
@@ -325,6 +327,55 @@ impl PaymentEscrowV3 {
             (hold_id, payer, reason_hash),
         );
         Ok(())
+    }
+
+    /// Arbiter only, on a Disputed hold. `refund_bps` of the hold goes back
+    /// to the payer (floored, so the operator keeps the rounding dust), the
+    /// rest to the owner. `refund_bps = 0` is a rejected dispute. Returns
+    /// `(refund, paid)`.
+    pub fn resolve(
+        env: Env,
+        arbiter: Address,
+        hold_id: BytesN<32>,
+        refund_bps: u32,
+        reason_hash: BytesN<32>,
+    ) -> Result<(i128, i128), Error> {
+        arbiter.require_auth();
+        if arbiter != role(&env, &DataKey::Arbiter) {
+            return Err(Error::Unauthorized);
+        }
+        if refund_bps > BPS {
+            return Err(Error::BadBps);
+        }
+        let mut hold = read_hold(&env, &hold_id)?;
+        if hold.state != HoldState::Disputed {
+            return Err(Error::BadState);
+        }
+        let refund = hold
+            .amount
+            .checked_mul(refund_bps as i128)
+            .ok_or(Error::BadAmount)?
+            / (BPS as i128);
+        let paid = hold.amount - refund;
+
+        hold.state = HoldState::Resolved;
+        hold.refunded = refund;
+        write_hold(&env, &hold_id, &hold);
+        ttl::extend_instance(&env);
+
+        let t = token(&env);
+        let this = env.current_contract_address();
+        if refund > 0 {
+            t.transfer(&this, &hold.payer, &refund);
+        }
+        if paid > 0 {
+            t.transfer(&this, &hold.owner, &paid);
+        }
+        env.events().publish(
+            (V3, symbol_short!("resolved"), hold.agent_id),
+            (hold_id, refund, paid, reason_hash),
+        );
+        Ok((refund, paid))
     }
 
     /// v2 semantics: the payer takes the whole custody back from an
