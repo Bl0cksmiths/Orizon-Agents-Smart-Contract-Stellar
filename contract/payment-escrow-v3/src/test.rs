@@ -320,6 +320,29 @@ fn dispute(f: &F, h: &BytesN<32>) {
         .unwrap()
         .unwrap()
 }
+fn try_resolve_signed(
+    f: &F,
+    signer: &Address,
+    arbiter: &Address,
+    h: &BytesN<32>,
+    bps: u32,
+) -> TryResult<(i128, i128), soroban_sdk::Error> {
+    f.env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "resolve",
+            args: (arbiter, h.clone(), bps, reason(&f.env)).into_val(&f.env),
+            sub_invokes: &[],
+        },
+    }]);
+    f.escrow.try_resolve(arbiter, h, &bps, &reason(&f.env))
+}
+fn resolve(f: &F, h: &BytesN<32>, bps: u32) -> (i128, i128) {
+    try_resolve_signed(f, &f.arbiter, &f.arbiter, h, bps)
+        .unwrap()
+        .unwrap()
+}
 fn try_reclaim_signed(
     f: &F,
     signer: &Address,
@@ -768,6 +791,127 @@ fn open_dispute_twice_is_bad_state() {
     assert_eq!(
         contract_err(try_dispute_signed(&f, &f.payer, &f.payer, &h0)),
         Error::BadState
+    );
+}
+
+// ── resolve ───────────────────────────────────────────────────────────
+#[test]
+fn resolve_splits_the_hold_and_conserves_custody() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    assert_eq!(resolve(&f, &h0, 2_500), (300_000, 900_000));
+    // Signed by the arbiter alone; the transfers out are the escrow's own.
+    assert_eq!(
+        f.env.auths(),
+        std::vec![(
+            f.arbiter.clone(),
+            invocation(
+                &f.escrow_id,
+                "resolve",
+                (&f.arbiter, h0.clone(), 2_500u32, reason(&f.env)).into_val(&f.env),
+                std::vec![],
+            )
+        )]
+    );
+    assert_eq!(
+        balances(&f),
+        (FUND - PRICE_A - PRICE_B + 300_000, PRICE_B, 900_000, 0)
+    );
+    let r = f.escrow.receipt(&h0);
+    assert_eq!(
+        (r.state, r.refunded, r.amount),
+        (HoldState::Resolved, 300_000, PRICE_A)
+    );
+}
+
+#[test]
+fn resolve_full_refund_and_rejected_dispute() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let (h0, h1) = (holds.get(0).unwrap(), holds.get(1).unwrap());
+    dispute(&f, &h0);
+    dispute(&f, &h1);
+    assert_eq!(resolve(&f, &h0, 10_000), (PRICE_A, 0)); // upheld: all back
+    assert_eq!(resolve(&f, &h1, 0), (0, PRICE_B)); // rejected: the operator is paid
+    assert_eq!(balances(&f), (FUND - PRICE_B, 0, 0, PRICE_B));
+    assert_eq!(
+        (
+            f.escrow.receipt(&h0).refunded,
+            f.escrow.receipt(&h1).refunded
+        ),
+        (PRICE_A, 0)
+    );
+}
+
+#[test]
+fn resolve_floors_the_refund_so_the_operator_keeps_the_dust() {
+    let f = setup();
+    let a = authorize(&f);
+    let holds = settle(&f, &a, &vec![&f.env, payout(&f.agent_a, 999)]);
+    let h = holds.get(0).unwrap();
+    dispute(&f, &h);
+    assert_eq!(resolve(&f, &h, 5_000), (499, 500));
+}
+
+#[test]
+fn resolve_refusals() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    // Not disputed.
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 5_000)),
+        Error::BadState
+    );
+    dispute(&f, &h0);
+    // The settler is not the arbiter.
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.settler, &f.settler, &h0, 5_000)),
+        Error::Unauthorized
+    );
+    // Signed by someone else, naming the arbiter: the host refuses.
+    assert_host_err(try_resolve_signed(&f, &f.stranger, &f.arbiter, &h0, 5_000));
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 10_001)),
+        Error::BadBps
+    );
+    let missing = BytesN::from_array(&f.env, &[0; 32]);
+    assert_eq!(
+        contract_err(try_resolve_signed(
+            &f, &f.arbiter, &f.arbiter, &missing, 5_000
+        )),
+        Error::NotFound
+    );
+    assert_eq!(f.escrow.hold(&h0).state, HoldState::Disputed);
+    resolve(&f, &h0, 5_000);
+    // Twice.
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 5_000)),
+        Error::BadState
+    );
+}
+
+#[test]
+fn the_old_arbiter_is_refused_after_rotation() {
+    let f = setup();
+    let (_, holds) = held(&f);
+    let h0 = holds.get(0).unwrap();
+    dispute(&f, &h0);
+    let new = Address::generate(&f.env);
+    try_set_role_signed(&f, &f.admin, "set_arbiter", &new)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        contract_err(try_resolve_signed(&f, &f.arbiter, &f.arbiter, &h0, 5_000)),
+        Error::Unauthorized
+    );
+    assert_eq!(
+        try_resolve_signed(&f, &new, &new, &h0, 5_000)
+            .unwrap()
+            .unwrap(),
+        (PRICE_A / 2, PRICE_A / 2)
     );
 }
 
