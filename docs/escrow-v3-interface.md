@@ -324,3 +324,78 @@ settles on the USDC instance.
 6. **Money leaves only to** `hold.payer`, `hold.owner` (recorded at settle) or
    `auth.payer`.
 7. **No instance write** outside the constructor and the role setters.
+
+## The release path
+
+1. `settle` sets `release_after = settle time + window_secs` on every hold it
+   writes. The window starts at settle, not at authorize.
+2. Until `release_after`, the payer may `open_dispute`. The buyer's site
+   should stop offering a dispute about **60 s** before `release_after`: a
+   ledger closes every 5 s and the wallet adds its own latency, and a dispute
+   that lands at or after `release_after` is WindowClosed.
+3. From `release_after` on, anyone may `release` the hold. The backend's
+   sweeper calls it from any funded account, with no contract role. A
+   WindowOpen answer means it is early; BadState means the hold is disputed
+   or already done, so it is never retried.
+4. A disputed hold waits for the arbiter's `resolve`, however long that takes.
+
+**Ledger time under protocol 30.** Testnet and mainnet run protocol 30.
+`closeTime` is the millisecond close time rounded down, so two ledgers can
+share a second; the contract's `<` and `>=` boundaries stay exact. Ledgers
+close every 5.0 s, so the 86,400 s window is 17,280 ledgers. The contract is
+built with soroban-sdk 25.3.2 (protocol 25 meta); a protocol 30 network runs
+wasm built for an older protocol.
+
+## Settle budget
+
+What limits `settle` is the number of **distinct** agents it pays, not the
+number of payouts: it calls the registry's `owner_of` once per distinct agent,
+and each call loads the registry's instance entry, which lists every
+registered id. Plans have at most 6 steps, so a settle pays at most 6
+distinct agents today.
+
+Testnet's per-transaction limits (protocol 30, 21 Dec 2026): 400,000,000
+instructions and **41,943,040 bytes of memory**. Memory is the one a settle
+can reach.
+
+Measured on the built wasm in the SDK test host (`cargo test --features
+wasm-budget`, after `stellar contract build`; CI runs it after every build):
+
+| Registry size | Payouts | Distinct agents | Instructions | Memory | Test bound |
+|---|---|---|---|---|---|
+| 20 | 16 | 16 | 11.0 M | 21.4 MB | < 30 MiB |
+| 1,100 | 16 | 6 | 34.4 M | 24.5 MB | < 30 MiB (regression guard) |
+| 1,740 (testnet today) | 16 | 6 | 51.1 M | 33.6 MB | < 41,943,040 B (network limit) |
+
+Every row writes 20 entries (16 holds, the authorization, two SAC balances
+and the settler's auth nonce in tests), about 9.8 KB, and about 5.5 KB of
+events.
+
+How to read it:
+
+- The test host keeps every registered entry in memory, so large-registry
+  rows overstate what the network charges. A real transaction loads only its
+  footprint.
+- Each distinct payee costs about 3.1 M instructions and 2.0 MB at 1,740
+  agents (2.1 M and 1.7 MB at 1,100); a simulated `owner_of` on testnet costs
+  2.80 M instructions. The cost per payee grows about 0.47 KB per registered
+  agent.
+- **Estimate on the network today:** 16 distinct payees about 53 M
+  instructions and 35 MB; 6 distinct about 22 M and 14 MB.
+
+**Two ceilings, and the nearer one is the registry's own:**
+
+- **Settle memory.** 16 distinct payees run out of memory at roughly 2,700
+  registered agents; 6 distinct at roughly 11,000.
+- **Registry entry size.** The registry keeps its ids in one instance entry,
+  39,440 B for 1,740 ids today, against the 65,536 B entry limit. At about
+  22.5 B per id, `register` itself starts failing at roughly **2,900 ids**.
+  With 6-step plans, this binds before settle does.
+- The owner's ruling (OD-D4): de-duplicate owners in settle (done) and alert
+  at **2,400** registered agents. The fix past that is a registry v2 (SCF
+  scope); registered agents are never pruned.
+
+RPC's `simulateTransaction` reports no memory figure, so a settle too large
+for the network shows up only as a simulation error. S2-21 re-measures a
+6-agent settle by simulation against the live registry; read the
+instructions from `transactionData`.
