@@ -229,8 +229,16 @@ def sending(box: Sandbox) -> None:
     box.scenario["sends"] = True
 
 
+def unrecorded(box: Sandbox) -> None:
+    """Start from a repo whose deployed-wasm-hashes.txt has no escrow v3 line yet."""
+    hashes = box.root / "deployed-wasm-hashes.txt"
+    lines = hashes.read_text().splitlines(keepends=True)
+    hashes.write_text("".join(line for line in lines if not line.rstrip().endswith("  orizon_payment_escrow_v3.wasm")))
+
+
 def test_the_xlm_deploy_uploads_once_creates_verifies_and_adds_keys(box):
     sending(box)
+    unrecorded(box)
     result = box.run(ASSET="xlm", EXPECTED_SHA256=SHA)
     assert result.returncode == 0, result.stderr
     assert box.sent() == [
