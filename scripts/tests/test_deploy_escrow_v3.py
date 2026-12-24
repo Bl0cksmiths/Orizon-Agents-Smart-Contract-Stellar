@@ -256,6 +256,16 @@ def test_the_xlm_deploy_uploads_once_creates_verifies_and_adds_keys(box):
     assert book == BOOK | SHARED | {"payment_escrow_v3_xlm": NEW_ID}
 
 
+def test_a_recorded_hash_needs_no_reminder(box):
+    sending(box)
+    unrecorded(box)
+    hashes = box.root / "deployed-wasm-hashes.txt"
+    hashes.write_text(hashes.read_text() + f"{SHA}  orizon_payment_escrow_v3.wasm\n")
+    result = box.run(ASSET="xlm", EXPECTED_SHA256=SHA)
+    assert result.returncode == 0, result.stderr
+    assert "deployed-wasm-hashes.txt" not in result.stdout
+
+
 def test_the_usdc_deploy_reuses_the_code_and_adds_the_usdc_keys(tmp_path):
     xlm_id = "C" + "D" * 55
     book = BOOK | SHARED | {"payment_escrow_v3_xlm": xlm_id}
