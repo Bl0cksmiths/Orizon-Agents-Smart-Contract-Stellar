@@ -18,9 +18,13 @@ Four Rust contracts that put the Orizon Agents stack on-chain:
 | --- | --- |
 | `AgentRegistry`        | [`CAPHXWU5…J3GQ`](https://stellar.expert/explorer/testnet/contract/CAPHXWU53UZUZJGV7IAE57NNMH3YYB5MTWO6YA53KKMXSFVLOITBJ3GQ) |
 | `PaymentEscrow` (x402) | [`CBJPTMAP…525PI`](https://stellar.expert/explorer/testnet/contract/CBJPTMAPMGODGZCZ2IMEQSRUX3WGUXNMKDTNN2KMJ3NFGYZ5OJ5525PI) |
+| `PaymentEscrow` v2     | [`CCNO5TEN…5VC4`](https://stellar.expert/explorer/testnet/contract/CCNO5TENCK3EK532I3OZLZ63323FEEULPAKJ74CUP3JZK3XQINRQ5VC4) |
+| `PaymentEscrow` v3 XLM  | [`CDLGVMX3…B2NY`](https://stellar.expert/explorer/testnet/contract/CDLGVMX3U3VPZOWYVPVGBIRYNRETV5W7J5WVXL2BDZSNXQAAVEHHB2NY) |
+| `PaymentEscrow` v3 USDC | [`CBU27OIS…TUUX`](https://stellar.expert/explorer/testnet/contract/CBU27OISDX3ESU7QZ576BOX5L7NTES4EBA34GXDI4P7NVAD5LXQJTUUX) |
 | `AttestationRegistry`  | [`CBYUZKOE…HEGK`](https://stellar.expert/explorer/testnet/contract/CBYUZKOET43UXTBXZUJIBBJW5ODGD2J2AZVVXCR3QONGOCAHOXQQHEGK) |
 | `ReputationLedger`     | [`CDCSOBEV…22ZT`](https://stellar.expert/explorer/testnet/contract/CDCSOBEVZUPQZV5GV4D6KYHZCLNGW2KXY74RUHSZ3EZUXF34DPW422ZT) |
 | Asset SAC (XLM)        | [`CDLZFC3S…CYSC`](https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC) |
+| USDC SAC (Circle)      | [`CBIELTK6…DAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA), the escrow v3 USDC instance's token; recorded as `usdc_sac` with its deploy |
 
 Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 
@@ -44,7 +48,7 @@ Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 | `agent-registry` | ERC-8004-style identity, skills, price catalog |
 | `reputation-ledger` | decayed, value-weighted rating evidence per agent (v2) |
 | `payment-escrow` | x402-style USDC escrow (v2): custody at authorize, per-operator payouts at settle, payer reclaim |
-| `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Not yet deployed (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
+| `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Deployed on testnet 24 Dec 2026 (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
 | `escrow-v3-types` | `HoldState` and `HoldReceipt`, shared by escrow v3 and ReputationLedger v3 (not a contract) |
 | `attestation-registry` | write-once workflow receipts (job_id → proof record) |
 
@@ -77,6 +81,37 @@ Deploy v2 alone on testnet, beside the existing contracts (reuses the registry a
 make deploy-escrow-v2 SETTLER=G...        # SOURCE=admin by default; the source's address becomes the escrow admin
 ```
 
+### PaymentEscrow v3 on testnet
+
+Two instances of one wasm: `payment_escrow_v3_xlm` on the native SAC and `payment_escrow_v3_usdc` on Circle's testnet USDC SAC, both beside v1 and v2. Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md).
+
+`scripts/deploy_escrow_v3.sh` deploys one instance per run. `EXPECTED_SHA256` is the `orizon_payment_escrow_v3.wasm` line of the CI `wasm` job summary for the commit being deployed. Before anything is sent, the script checks:
+
+- the token: the native SAC must be the book's `asset_sac`; the USDC SAC is derived again and must be `CBIELTK6…DAMA`, answering `name()` with Circle's asset;
+- the role keys: admin is `SOURCE`'s address and must be the book's `admin` (v3 has no `set_admin`, so it is permanent), settler is `orizon-testnet-settler` (the live platform key, the book's v2 settler), arbiter is `orizon-arbiter`, and all three differ;
+- the window (1 s to 30 days, default 86,400), and that a second instance shares the first's roles, window, wasm hash and asset keys in the book;
+- that the local build's sha256 equals `EXPECTED_SHA256`.
+
+It then uploads the wasm once (skipped when the code is already on chain), creates the instance with `deploy --wasm-hash` (the constructor runs inside that transaction, so there is no separate init), verifies `version`, `window_secs`, `admin`, `settler`, `arbiter` and `token` by simulation and the on-chain wasm's sha256, and only then adds the keys to `addresses.json`. `make preflight-escrow-v3` runs the same checks, then simulates the upload (and the create, once the code is on chain) and sends nothing.
+
+```bash
+make preflight-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>
+make deploy-escrow-v3    ASSET=xlm EXPECTED_SHA256=<ci sha256>
+make deploy-escrow-v3    ASSET=usdc EXPECTED_SHA256=<ci sha256>
+```
+
+After the deploys, add `<sha256>  orizon_payment_escrow_v3.wasm` to `deployed-wasm-hashes.txt`. CI then fails any change to the v3 bytes, and `scripts/check_wasm_hash_records.py` fails CI if that line and the book's `payment_escrow_v3_wasm_sha256` disagree. Never run `make deploy-test` once v2 or v3 is recorded: `deploy_testnet.sh` rewrites `addresses.json` and would drop their keys.
+
+`scripts/smoke_escrow_v3.sh` runs a held settle and release with team wallets only. Each submit prints one JSON line with the transaction hash, its Stellar Expert link and its ledger; `DRY_RUN=yes` simulates instead and sends nothing.
+
+```bash
+scripts/smoke_escrow_v3.sh register-agent              # once: s2_v3_smoke, owned by orizon-v3-agent-owner
+scripts/smoke_escrow_v3.sh authorize usdc              # orizon-usdc-payer puts 1 USDC into custody → auth_id
+scripts/smoke_escrow_v3.sh settle usdc <auth_id>       # orizon-testnet-settler holds 0.8 for 24 h; 0.2 goes back → hold_id
+scripts/smoke_escrow_v3.sh release usdc <hold_id>      # orizon-load-sink, once the window closed (refused before)
+scripts/smoke_escrow_v3.sh show usdc <hold_id>         # hold() and receipt(), read only
+```
+
 ## One-time setup
 
 ```bash
@@ -107,6 +142,9 @@ make build         # stellar contract build → target/wasm32v1-none/release/*.w
 make deploy-test   # deploys all four to testnet; writes addresses.json
 make deploy-main   # deploys all four to mainnet (CONFIRM_MAINNET=yes guard); writes addresses.mainnet.json
 make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; adds payment_escrow_v2 to addresses.json
+make preflight-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>  # checks and simulates one escrow v3 deploy; sends nothing
+make deploy-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>     # deploys one escrow v3 instance (ASSET=xlm|usdc); adds its keys to addresses.json
+scripts/smoke_escrow_v3.sh authorize usdc   # held settle and release smoke: register-agent, authorize, settle, release, show (DRY_RUN=yes simulates)
 ```
 
 Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json` for mainnet) are committed on purpose, not gitignored. They are the record of what is deployed, so a redeploy that changes a contract id shows up as a diff (see `.gitignore`).
@@ -116,8 +154,8 @@ Per-network address books (`addresses.json` for testnet, `addresses.mainnet.json
 `.github/workflows/ci.yml` runs on every pull request to `main` and every push to it, in three jobs:
 
 - **fmt · clippy · test**: `cargo fmt --check`, `cargo clippy --locked` with warnings as errors, and `cargo test --locked --all`. The job then fails if the tests rewrote anything under `contract/*/test_snapshots`, or wrote a snapshot nobody committed: a changed snapshot is a behaviour change and is committed with the code that caused it.
-- **wasm build + sha256**: `stellar contract build` on stellar-cli 26.0.0. The sha256 of every wasm goes to the job summary and a 90-day artifact. Then `sha256sum -c` against `deployed-wasm-hashes.txt` checks that the build still produces the exact escrow v2 bytes deployed on testnet. Last, the wasm budget tests (`cargo test --features wasm-budget`) run a 16-payout escrow v3 settle on the wasm just built and check it against testnet's per-transaction limits.
-- **keeper tests · address books**: the offline pytest for `scripts/extend_ttl.py`, and a check that both address books declare their network and hold only well-formed `C…`/`G…` strkeys.
+- **wasm build + sha256**: `stellar contract build` on stellar-cli 26.0.0. The sha256 of every wasm goes to the job summary and a 90-day artifact. Then `sha256sum -c` against `deployed-wasm-hashes.txt` checks that the build still produces the exact escrow v2 and v3 bytes deployed on testnet. Last, the wasm budget tests (`cargo test --features wasm-budget`) run a 16-payout escrow v3 settle on the wasm just built and check it against testnet's per-transaction limits.
+- **keeper tests · address books**: the offline pytest for `scripts/` (the TTL keeper, and the escrow v3 deploy and smoke scripts run against a fake stellar-cli that refuses to send), a check that both address books declare their network and hold only well-formed `C…`/`G…` strkeys, and a check that every deployed hash the book records is the same line in `deployed-wasm-hashes.txt`.
 
 The build is pinned so its hashes can be re-derived. `rust-toolchain.toml` names Rust 1.95.0 exactly, the workflow pins stellar-cli 26.0.0 (keep it equal to your local `stellar --version`), and `Cargo.lock` is committed. `make wasm-hashes` prints the same table on your machine. Never run a bare `cargo update` here. A dependency moves only in its own PR, which shows the new wasm hashes and why they changed.
 
@@ -180,9 +218,13 @@ contract/
   attestation-registry/
 scripts/
   deploy_testnet.sh       # deploys everything, outputs addresses.json
+  deploy_escrow_v2.sh     # PaymentEscrow v2 alone, beside the rest
+  deploy_escrow_v3.sh     # one PaymentEscrow v3 instance per asset (pre-flight with PREFLIGHT=yes)
+  smoke_escrow_v3.sh      # held settle and release on escrow v3, JSON lines out
+  check_wasm_hash_records.py  # book and deployed-wasm-hashes.txt agree (CI)
   fund_accounts.sh        # friendbot for local test accounts
   extend_ttl.py           # storage-lifetime keeper (dry run by default)
-  tests/                  # pytest for extend_ttl.py (offline, all I/O faked)
+  tests/                  # pytest for the scripts (offline, all I/O faked)
 ```
 
 MVP contracts are **not upgradable**. Re-deploy on logic changes.

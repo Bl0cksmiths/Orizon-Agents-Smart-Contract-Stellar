@@ -254,6 +254,29 @@ def test_collect_without_discovery_or_live_instances(discovered):
     assert rpc.calls == [[inst_key(REG), inst_key(LEDGER), inst_key(SAC)], []]
 
 
+def test_collect_keeps_the_usdc_sac_to_its_instance(monkeypatch):
+    """Circle's SAC holds every USDC holder's balance: only its instance is ours to keep."""
+    escrow_xlm, escrow_usdc, usdc_sac = contract_id(4), contract_id(5), contract_id(6)
+    book = {
+        **BOOK,
+        "payment_escrow_v3_xlm": escrow_xlm,
+        "payment_escrow_v3_usdc": escrow_usdc,
+        "usdc_asset": "USDC:G" + "A" * 55,
+        "usdc_sac": usdc_sac,
+    }
+    asked: list[str] = []
+
+    def fake(expert: str, contract: str) -> list[str]:
+        asked.append(contract)
+        return []
+
+    monkeypatch.setattr(ext, "discover_keys", fake)
+    entries = ext.collect(book, FakeRpc({}), args_for(), "testnet")
+
+    assert asked == [REG, LEDGER, escrow_xlm, escrow_usdc]
+    assert [(e.field, e.kind) for e in entries if e.contract == usdc_sac] == [("usdc_sac", "instance")]
+
+
 def test_collect_merges_the_keys_file_before_discovery(discovered, tmp_path):
     keys_file = tmp_path / "keys.txt"
     keys_file.write_text(
