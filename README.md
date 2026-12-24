@@ -19,8 +19,8 @@ Four Rust contracts that put the Orizon Agents stack on-chain:
 | `AgentRegistry`        | [`CAPHXWU5…J3GQ`](https://stellar.expert/explorer/testnet/contract/CAPHXWU53UZUZJGV7IAE57NNMH3YYB5MTWO6YA53KKMXSFVLOITBJ3GQ) |
 | `PaymentEscrow` (x402) | [`CBJPTMAP…525PI`](https://stellar.expert/explorer/testnet/contract/CBJPTMAPMGODGZCZ2IMEQSRUX3WGUXNMKDTNN2KMJ3NFGYZ5OJ5525PI) |
 | `PaymentEscrow` v2     | [`CCNO5TEN…5VC4`](https://stellar.expert/explorer/testnet/contract/CCNO5TENCK3EK532I3OZLZ63323FEEULPAKJ74CUP3JZK3XQINRQ5VC4) |
-| `PaymentEscrow` v3 XLM  | not yet deployed (`payment_escrow_v3_xlm`) |
-| `PaymentEscrow` v3 USDC | not yet deployed (`payment_escrow_v3_usdc`) |
+| `PaymentEscrow` v3 XLM  | [`CDLGVMX3…B2NY`](https://stellar.expert/explorer/testnet/contract/CDLGVMX3U3VPZOWYVPVGBIRYNRETV5W7J5WVXL2BDZSNXQAAVEHHB2NY) |
+| `PaymentEscrow` v3 USDC | [`CBU27OIS…TUUX`](https://stellar.expert/explorer/testnet/contract/CBU27OISDX3ESU7QZ576BOX5L7NTES4EBA34GXDI4P7NVAD5LXQJTUUX) |
 | `AttestationRegistry`  | [`CBYUZKOE…HEGK`](https://stellar.expert/explorer/testnet/contract/CBYUZKOET43UXTBXZUJIBBJW5ODGD2J2AZVVXCR3QONGOCAHOXQQHEGK) |
 | `ReputationLedger`     | [`CDCSOBEV…22ZT`](https://stellar.expert/explorer/testnet/contract/CDCSOBEVZUPQZV5GV4D6KYHZCLNGW2KXY74RUHSZ3EZUXF34DPW422ZT) |
 | Asset SAC (XLM)        | [`CDLZFC3S…CYSC`](https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC) |
@@ -48,7 +48,7 @@ Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 | `agent-registry` | ERC-8004-style identity, skills, price catalog |
 | `reputation-ledger` | decayed, value-weighted rating evidence per agent (v2) |
 | `payment-escrow` | x402-style USDC escrow (v2): custody at authorize, per-operator payouts at settle, payer reclaim |
-| `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Not yet deployed (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
+| `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Deployed on testnet 24 Dec 2026 (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
 | `escrow-v3-types` | `HoldState` and `HoldReceipt`, shared by escrow v3 and ReputationLedger v3 (not a contract) |
 | `attestation-registry` | write-once workflow receipts (job_id → proof record) |
 
