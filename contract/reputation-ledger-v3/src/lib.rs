@@ -301,6 +301,16 @@ fn checked_receipt(
     Ok(r)
 }
 
+/// What the payer was charged on this hold: the held amount less any refund
+/// `resolve` returned, clamped to MAX_WEIGHT. Nothing charged is refused.
+fn charged_weight(r: &HoldReceipt) -> Result<i128, Error> {
+    let charged = r.amount - r.refunded;
+    if charged <= 0 {
+        return Err(Error::NotSettled);
+    }
+    Ok(charged.min(MAX_WEIGHT))
+}
+
 #[allow(deprecated)]
 fn apply_rating(
     env: &Env,
@@ -309,7 +319,7 @@ fn apply_rating(
     rating: u32,
     rater: Symbol,
 ) -> Result<(), Error> {
-    let weight = r.amount.min(MAX_WEIGHT);
+    let weight = charged_weight(r)?;
     let seen = DataKey::Rated(escrow.clone(), r.hold_id.clone(), rater.clone());
     if env.storage().persistent().has(&seen) {
         return Err(Error::Replay);
