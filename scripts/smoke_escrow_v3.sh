@@ -223,10 +223,11 @@ case "$COMMAND" in
       || fail "$ESCROW did not answer auth_id_of()"
     submit authorize "$PAYER_ID" "$ESCROW" authorize --payer "$PAYER" --client_nonce "$NONCE" \
       --label "$LABEL" --max_amount "$AMOUNT" --expires_at "$EXPIRES_AT"
-    [ "$(unquote <<<"$RETURN")" = "$AUTH_ID" ] || fail "authorize returned $RETURN, auth_id_of() said $AUTH_ID"
-    finish step=authorize "asset=$ASSET" "escrow=$ESCROW" "payer=$PAYER" "token=$TOKEN" \
-      "auth_id=$AUTH_ID" "client_nonce=$NONCE" "max_amount=$AMOUNT" "expires_at:=$EXPIRES_AT" \
-      "${TX[@]}" "return:=$RETURN"
+    SENT=("asset=$ASSET" "escrow=$ESCROW" "payer=$PAYER" "token=$TOKEN" "client_nonce=$NONCE"
+      "max_amount=$AMOUNT" "expires_at:=$EXPIRES_AT" "${TX[@]}" "return:=$RETURN")
+    [ "$(unquote <<<"$RETURN")" = "$AUTH_ID" ] \
+      || sent_but "authorize returned $RETURN, auth_id_of() said $AUTH_ID" step=authorize "${SENT[@]}"
+    finish step=authorize "auth_id=$AUTH_ID" "${SENT[@]}"
     ;;
 
   settle)
