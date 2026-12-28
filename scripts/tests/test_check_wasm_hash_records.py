@@ -22,6 +22,8 @@ V3 = "4a67b43e1dfb8530968784360b2a60f8092662383a2c29b39daf467e2039a008"
 HEADER = "# sha256 of the wasm deployed on chain\n#\n"
 V2_LINE = f"{V2}  orizon_payment_escrow.wasm\n"
 V3_LINE = f"{V3}  orizon_payment_escrow_v3.wasm\n"
+LEDGER = "9" * 64
+LEDGER_LINE = f"{LEDGER}  orizon_reputation_ledger_v3.wasm\n"
 BOOK = {"network": "testnet", "payment_escrow_v2": "C" + "A" * 55}
 
 
@@ -40,8 +42,12 @@ def check(tmp_path: Path, book: dict, hashes: str, capsys) -> tuple[int, str]:
         (BOOK | {"payment_escrow_v3_wasm_sha256": ""}, HEADER + V2_LINE),
         (BOOK | {"payment_escrow_v3_wasm_sha256": V3}, HEADER + V2_LINE + V3_LINE),
         (BOOK | {"payment_escrow_v3_wasm_sha256": V3}, HEADER + V2_LINE + f"{V3} *orizon_payment_escrow_v3.wasm\n"),
+        (
+            BOOK | {"payment_escrow_v3_wasm_sha256": V3, "reputation_ledger_v3_wasm_sha256": LEDGER},
+            HEADER + V2_LINE + V3_LINE + LEDGER_LINE,
+        ),
     ],
-    ids=["neither", "empty-book-value", "both-agree", "binary-mode-line"],
+    ids=["neither", "empty-book-value", "both-agree", "binary-mode-line", "ledger-v3-agrees"],
 )
 def test_records_that_agree_pass(tmp_path, capsys, book, hashes):
     code, out = check(tmp_path, book, hashes, capsys)
@@ -83,7 +89,33 @@ def test_records_that_agree_pass(tmp_path, capsys, book, hashes):
             "line 4 is not '<sha256>  <file>': not a hash line",
         ),
     ],
-    ids=["book-only", "file-only", "differ", "uppercase", "duplicate", "malformed"],
+        (
+            BOOK | {"reputation_ledger_v3_wasm_sha256": LEDGER},
+            HEADER + V2_LINE,
+            "the book's reputation_ledger_v3_wasm_sha256 has no orizon_reputation_ledger_v3.wasm line",
+        ),
+        (
+            BOOK,
+            HEADER + V2_LINE + LEDGER_LINE,
+            "orizon_reputation_ledger_v3.wasm is in deployed-wasm-hashes.txt, the book has no reputation_ledger_v3_wasm_sha256",
+        ),
+        (
+            BOOK | {"reputation_ledger_v3_wasm_sha256": V3},
+            HEADER + V2_LINE + LEDGER_LINE,
+            f"reputation_ledger_v3_wasm_sha256 is {V3} in the book, {LEDGER} in deployed-wasm-hashes.txt",
+        ),
+    ],
+    ids=[
+        "book-only",
+        "file-only",
+        "differ",
+        "uppercase",
+        "duplicate",
+        "malformed",
+        "ledger-v3-book-only",
+        "ledger-v3-file-only",
+        "ledger-v3-differ",
+    ],
 )
 def test_records_that_disagree_fail(tmp_path, capsys, book, hashes, message):
     code, out = check(tmp_path, book, hashes, capsys)
