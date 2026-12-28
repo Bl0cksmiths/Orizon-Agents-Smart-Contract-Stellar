@@ -64,6 +64,23 @@ Decayed, value-weighted, dispute-aware evidence store (Jøsang beta-reputation w
 - Evidence decays by λ = 0.925 per weekly epoch (≈ 9-week half-life), applied lazily; after 96 idle epochs it is fully forgotten. Lifetime `count` / `disputed` never decay.
 - Views (all decay-to-now, read-only): `rep_state`, `avg_bps` (weighted mean, basis points), `rep_bps(prior_bps, prior_weight)` (Bayesian-smoothed toward a caller-supplied prior), `dispute_rate_bps`, `payer_weight` (cumulative per-payer stake for off-chain Sybil analysis).
 
+### ReputationLedger v3
+
+A new deployment beside the legacy ledger, which stays readable. Every write cross-calls an allow-listed PaymentEscrow v3 for the hold's `HoldReceipt` and takes the agent, job, payer and weight from it; nothing about the job is caller-supplied. See [`docs/reputation-v3.md`](docs/reputation-v3.md).
+
+- `submit_for_receipt(caller, escrow, hold_id, rating, "auto")`: scorer-only automatic rating; refused while the hold is disputed.
+- `rate(payer, escrow, hold_id, rating)`: the receipt's payer signs its own rating; refused for another payer, for an operator paying its own agent, and while the hold is disputed.
+- `record_dispute(caller, escrow, hold_id)`: scorer-only, only for a dispute the arbiter refunded.
+- Weight is `amount − refunded`, capped at 12 units (`MAX_WEIGHT`); one rating per hold and kind (`(escrow, hold_id, kind)` replay key); the admin allow-lists escrows, each probed for `version() == 3`.
+- The decay math and the views are the legacy ledger's, so readers merge the two by adding their `RepState` fields.
+
+`scripts/deploy_reputation_v3.sh` follows the escrow v3 deploy's checks: `EXPECTED_SHA256` from the CI wasm job, admin = the book's admin, scorer = the platform key, upload once, create by hash, verify by simulation and the on-chain sha256. It prints each transaction's link the moment it is sent, records the ledger in `addresses.json` before allow-listing the two escrows, and resumes when run again.
+
+```bash
+make preflight-ledger-v3 EXPECTED_SHA256=<ci sha256>   # sends nothing
+make deploy-ledger-v3    EXPECTED_SHA256=<ci sha256>   # upload, create, allow XLM and USDC escrows
+```
+
 ### PaymentEscrow v2
 
 Frozen interface: [`docs/escrow-v2-interface.md`](docs/escrow-v2-interface.md). v1 (`CBJPTMAP…25PI`) can never settle on-chain: its `charge` moved funds out of the payer's balance under only the settler's signature, its settler was fixed at construction, and it paid the authorization's label rather than each step's operator. v2 fixes all three:
