@@ -356,3 +356,13 @@ def test_a_settle_that_returns_other_than_one_hold_id_still_prints_its_line(box,
 def test_a_dry_run_settle_with_an_unexpected_return_prints_nothing(box):
     box.scenario["views"][ESCROW_USDC]["settle"] = {"out": "[]"}
     refused(box.run("settle", "usdc", AUTH_ID, DRY_RUN="yes"), box, "settle returned [], expected one hold id")
+
+
+def test_a_settle_whose_hold_reads_back_without_a_release_time_still_prints_its_line(box):
+    box.scenario["views"][ESCROW_USDC]["hold"] = {"out": '{"state": 0}'}
+    allow_sends(box)
+    error = f'hold {HOLD_ID} read back without a release time: {{"state": 0}}'
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, error)
+    assert out | TX_FIELDS == out
+    assert out["hold_id"] == HOLD_ID
+    assert "release_after" not in out
