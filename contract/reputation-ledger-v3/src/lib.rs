@@ -222,6 +222,30 @@ impl ReputationLedgerV3 {
         apply_rating(&env, &escrow, &r, rating_0_to_100, AUTO)
     }
 
+    /// The paying wallet rates its own paid step. The payer must be the
+    /// receipt's, must not own the agent (OD-S32-A), and cannot rate while
+    /// the hold is disputed (OD-S32-C): it rates after the arbiter resolves.
+    pub fn rate(
+        env: Env,
+        payer: Address,
+        escrow: Address,
+        hold_id: BytesN<32>,
+        rating_0_to_100: u32,
+    ) -> Result<(), Error> {
+        payer.require_auth();
+        if rating_0_to_100 > 100 {
+            return Err(Error::OutOfRange);
+        }
+        let r = checked_receipt(&env, &escrow, &hold_id)?;
+        if r.payer != payer || r.payer == r.owner {
+            return Err(Error::ReceiptMismatch);
+        }
+        if r.state == HoldState::Disputed {
+            return Err(Error::NotSettled);
+        }
+        apply_rating(&env, &escrow, &r, rating_0_to_100, BUYER)
+    }
+
     /// Scorer only: amends the agent's record with a dispute the arbiter
     /// upheld, i.e. the hold is Resolved with a refund (OD-S32-B). A rejected
     /// dispute (0 bps) leaves no mark. Bumps `disputed`; adds no weight.
