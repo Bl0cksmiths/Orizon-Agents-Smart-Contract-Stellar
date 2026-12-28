@@ -1,4 +1,4 @@
-"""A fake `stellar` and `curl` for testing the escrow v3 shell scripts offline.
+"""A fake `stellar` and `curl` for testing the contract shell scripts offline.
 
 Run as an executable, it answers from a scenario file (FAKE_CLI_SCENARIO) and
 appends every call to a log (FAKE_CLI_LOG), one JSON object per line. A call
@@ -6,6 +6,11 @@ that could sign or submit (an upload or deploy without --build-only, an
 invoke without --send=no) is logged with "sends": true and refused with exit
 97 unless the scenario sets "sends": true, so a test can prove a refusal
 happened before anything was sent.
+
+An invoke answers from the scenario's "views" (--send=no) or "invokes" table:
+first by the whole call after `--` ("escrow_allowed --escrow C…"), then by the
+function name. An answer that is a list answers repeated identical calls in
+order, its last entry from then on, so a view can change after a send.
 
 Imported, it gives the tests a Sandbox: a copy of one script in a throwaway
 repo root, with this fake first on PATH and HOME pointed at the sandbox, so
@@ -30,6 +35,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent
 REPO = SCRIPTS.parent
+# The wasm `contract build` writes, unless the scenario names another.
 WASM_PATH = "target/wasm32v1-none/release/orizon_payment_escrow_v3.wasm"
 SEND_REFUSED = 97
 
@@ -63,7 +69,9 @@ def _pairs(args: list[str]) -> list[tuple[str, str]]:
     return [(args[i][2:], args[i + 1]) for i in range(0, len(args) - 1, 2)]
 
 
-def _answer(entry: dict | None, missing: str) -> int:
+def _answer(entry: dict | list | None, missing: str, seen: int = 0) -> int:
+    if isinstance(entry, list):
+        entry = entry[min(seen, len(entry) - 1)]
     if entry is None:
         print(f"❌ error: {missing}", file=sys.stderr)
         return 1
@@ -86,7 +94,7 @@ def _wasm(sc: dict) -> bytes:
     return bytes.fromhex(sc["wasm"])
 
 
-def stellar(argv: list[str], sc: dict, stdin: str) -> int:
+def stellar(argv: list[str], sc: dict, stdin: str, seen: int = 0) -> int:
     cmd = argv[:2]
     if cmd == ["keys", "address"]:
         return _answer({"out": sc["keys"][argv[2]]} if argv[2] in sc["keys"] else None, f"no identity {argv[2]}")
@@ -94,8 +102,9 @@ def stellar(argv: list[str], sc: dict, stdin: str) -> int:
         asset = _opt(argv, "--asset")
         return _answer({"out": sc["sac"][asset]} if asset in sc["sac"] else None, f"no SAC for {asset}")
     if cmd == ["contract", "build"]:
-        Path(WASM_PATH).parent.mkdir(parents=True, exist_ok=True)
-        Path(WASM_PATH).write_bytes(_wasm(sc))
+        wasm_path = Path(sc.get("wasm_path", WASM_PATH))
+        wasm_path.parent.mkdir(parents=True, exist_ok=True)
+        wasm_path.write_bytes(_wasm(sc))
         print("✅ Build Complete", file=sys.stderr)
         return 0
     if cmd == ["contract", "fetch"]:
@@ -129,9 +138,10 @@ def stellar(argv: list[str], sc: dict, stdin: str) -> int:
         return 0
     if cmd == ["contract", "invoke"]:
         cid = _opt(argv, "--id")
-        fn = _after_dashes(argv)[0]
-        table = sc.get("views" if "--send=no" in argv else "invokes", {})
-        return _answer(table.get(cid, {}).get(fn), f"no fake for {cid} {fn}")
+        call = _after_dashes(argv)
+        table = sc.get("views" if "--send=no" in argv else "invokes", {}).get(cid, {})
+        entry = table.get(" ".join(call), table.get(call[0]))
+        return _answer(entry, f"no fake for {cid} {call[0]}", seen)
     if cmd == ["tx", "simulate"]:
         tx = _unb64(stdin)
         if sc.get("simulate_fails"):
@@ -163,12 +173,14 @@ def main() -> int:
     sc = json.loads(Path(os.environ["FAKE_CLI_SCENARIO"]).read_text())
     stdin = sys.stdin.read() if name == "stellar" and argv[:1] == ["tx"] else ""
     sends = name == "stellar" and _sends(argv)
-    with open(os.environ["FAKE_CLI_LOG"], "a") as log:
+    log_path = Path(os.environ["FAKE_CLI_LOG"])
+    seen = sum(json.loads(line)["argv"] == argv for line in log_path.read_text().splitlines())
+    with open(log_path, "a") as log:
         log.write(json.dumps({"tool": name, "argv": argv, "sends": sends}) + "\n")
     if sends and not sc.get("sends"):
         print(f"❌ fake: refused to send {argv}", file=sys.stderr)
         return SEND_REFUSED
-    return stellar(argv, sc, stdin) if name == "stellar" else curl(argv, sc)
+    return stellar(argv, sc, stdin, seen) if name == "stellar" else curl(argv, sc)
 
 
 # ── the test sandbox ──────────────────────────────────────────────────
