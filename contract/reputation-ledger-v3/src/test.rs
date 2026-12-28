@@ -1,0 +1,214 @@
+#![cfg(test)]
+//! ReputationLedger v3 tests.
+//!
+//! No test mocks every authorization at once: each call runs in enforcing
+//! mode with its exact authorization tree in `env.mock_auths`, against a real
+//! Stellar Asset Contract, the real AgentRegistry and a real PaymentEscrow v3,
+//! so every receipt the ledger reads comes from an actual settle.
+
+extern crate std;
+
+use crate::{
+    DataKey, Error, ReputationLedgerV3, ReputationLedgerV3Client, AUTO, BUYER, DISPUTE, MAX_WEIGHT,
+};
+use orizon_agent_registry::{AgentRegistry, AgentRegistryClient};
+use orizon_payment_escrow_v3::{hold_id, PaymentEscrowV3, PaymentEscrowV3Client, Payout};
+use orizon_reputation_ledger::{ReputationLedger, ReputationLedgerClient};
+use orizon_shared::ttl;
+use soroban_sdk::{
+    symbol_short,
+    testutils::{
+        storage::Persistent as _, Address as _, AuthorizedFunction, AuthorizedInvocation,
+        Events as _, Ledger as _, LedgerInfo, MockAuth, MockAuthInvoke,
+    },
+    token, vec, Address, BytesN, ConversionError, Env, IntoVal, InvokeError, String, Symbol, Val,
+    Vec,
+};
+
+const T0: u64 = 1_000;
+const WINDOW: u64 = 86_400;
+const FUND: i128 = 10_000_000_000;
+const MAX: i128 = 5_000_000;
+const PRICE: i128 = 1_200_000;
+
+/// What a generated `try_*` client method returns.
+type TryResult<T = (), C = ConversionError> = Result<Result<T, C>, Result<Error, InvokeError>>;
+
+struct F {
+    env: Env,
+    admin: Address,
+    scorer: Address,
+    settler: Address,
+    arbiter: Address,
+    payer: Address,
+    stranger: Address,
+    /// Registered to `owner`, a wallet apart from the payer.
+    agent: Symbol,
+    /// Registered to the payer itself: the self-paid case (OD-S32-A).
+    own_agent: Symbol,
+    token_id: Address,
+    registry_id: Address,
+    escrow_id: Address,
+    escrow: PaymentEscrowV3Client<'static>,
+    ledger_id: Address,
+    ledger: ReputationLedgerV3Client<'static>,
+}
+
+/// One signer, one call, no sub-invocations.
+fn signed(env: &Env, who: &Address, contract: &Address, f: &str, args: Vec<Val>) {
+    env.mock_auths(&[MockAuth {
+        address: who,
+        invoke: &MockAuthInvoke {
+            contract,
+            fn_name: f,
+            args,
+            sub_invokes: &[],
+        },
+    }]);
+}
+
+fn register_agent(env: &Env, registry_id: &Address, owner: &Address, agent: &Symbol) {
+    let (name, skills) = (String::from_str(env, "a"), vec![env, symbol_short!("s")]);
+    signed(
+        env,
+        owner,
+        registry_id,
+        "register",
+        (owner, agent.clone(), name.clone(), skills.clone(), 1i128).into_val(env),
+    );
+    AgentRegistryClient::new(env, registry_id).register(owner, agent, &name, &skills, &1i128);
+}
+
+fn setup() -> F {
+    setup_in(Env::default())
+}
+
+fn setup_in(env: Env) -> F {
+    env.ledger().set(LedgerInfo {
+        timestamp: T0,
+        protocol_version: 25,
+        sequence_number: 100,
+        network_id: [0; 32],
+        base_reserve: 10,
+        min_temp_entry_ttl: 16,
+        min_persistent_entry_ttl: 500_000,
+        max_entry_ttl: 3_110_400,
+    });
+    let [admin, scorer, settler, arbiter, payer, stranger, owner] =
+        core::array::from_fn(|_| Address::generate(&env));
+    let sac_admin = Address::generate(&env);
+    let token_id = env
+        .register_stellar_asset_contract_v2(sac_admin.clone())
+        .address();
+    signed(
+        &env,
+        &sac_admin,
+        &token_id,
+        "mint",
+        (&payer, FUND).into_val(&env),
+    );
+    token::StellarAssetClient::new(&env, &token_id).mint(&payer, &FUND);
+
+    let registry_id = env.register(AgentRegistry, (admin.clone(),));
+    let agent = symbol_short!("copy_v3");
+    let own_agent = symbol_short!("self_v3");
+    register_agent(&env, &registry_id, &owner, &agent);
+    register_agent(&env, &registry_id, &payer, &own_agent);
+
+    let escrow_id = env.register(
+        PaymentEscrowV3,
+        (
+            admin.clone(),
+            token_id.clone(),
+            registry_id.clone(),
+            settler.clone(),
+            arbiter.clone(),
+            WINDOW,
+        ),
+    );
+    let ledger_id = env.register(ReputationLedgerV3, (admin.clone(), scorer.clone()));
+    let f = F {
+        escrow: PaymentEscrowV3Client::new(&env, &escrow_id),
+        ledger: ReputationLedgerV3Client::new(&env, &ledger_id),
+        env,
+        admin,
+        scorer,
+        settler,
+        arbiter,
+        payer,
+        stranger,
+        agent,
+        own_agent,
+        token_id,
+        registry_id,
+        escrow_id,
+        ledger_id,
+    };
+    allow(&f, &f.escrow_id, true).unwrap().unwrap();
+    f
+}
+
+fn job(env: &Env, n: u8) -> BytesN<16> {
+    BytesN::from_array(env, &[n; 16])
+}
+
+/// The payer authorizes `max` under nonce `n`, and the settler settles
+/// `amounts` to `agent` under job `n`; returns the hold ids.
+fn held_for(
+    f: &F,
+    escrow: &Address,
+    agent: &Symbol,
+    n: u8,
+    max: i128,
+    amounts: &[i128],
+) -> Vec<BytesN<32>> {
+    let env = &f.env;
+    let nonce = BytesN::from_array(env, &[n; 16]);
+    let label = symbol_short!("pln");
+    let exp = env.ledger().timestamp() + 3_600;
+    let transfer = [MockAuthInvoke {
+        contract: &f.token_id,
+        fn_name: "transfer",
+        args: (&f.payer, escrow, max).into_val(env),
+        sub_invokes: &[],
+    }];
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &MockAuthInvoke {
+            contract: escrow,
+            fn_name: "authorize",
+            args: (&f.payer, nonce.clone(), label.clone(), max, exp).into_val(env),
+            sub_invokes: &transfer,
+        },
+    }]);
+    let c = PaymentEscrowV3Client::new(env, escrow);
+    let auth = c.authorize(&f.payer, &nonce, &label, &max, &exp);
+    let mut p = Vec::new(env);
+    for a in amounts {
+        p.push_back(Payout {
+            agent_id: agent.clone(),
+            amount: *a,
+        });
+    }
+    signed(
+        env,
+        &f.settler,
+        escrow,
+        "settle",
+        (&f.settler, auth.clone(), job(env, n), p.clone()).into_val(env),
+    );
+    c.settle(&f.settler, &auth, &job(env, n), &p)
+}
+fn held_on(f: &F, escrow: &Address, n: u8, max: i128, amounts: &[i128]) -> Vec<BytesN<32>> {
+    held_for(f, escrow, &f.agent, n, max, amounts)
+}
+fn held(f: &F, n: u8) -> BytesN<32> {
+    held_on(f, &f.escrow_id, n, MAX, &[PRICE]).get(0).unwrap()
+}
+
+/// Far under testnet's per-transaction limits on protocol 30 (400 M
+/// instructions, 40 MiB memory); a regression past these is a design change.
+#[cfg(feature = "wasm-budget")]
+const WRITE_INSTRUCTIONS: i64 = 10_000_000;
+#[cfg(feature = "wasm-budget")]
+const WRITE_MEM_BYTES: i64 = 10 * 1024 * 1024;
