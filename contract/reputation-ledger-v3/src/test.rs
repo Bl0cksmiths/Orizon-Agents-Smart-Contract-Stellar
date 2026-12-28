@@ -79,6 +79,20 @@ fn register_agent(env: &Env, registry_id: &Address, owner: &Address, agent: &Sym
     AgentRegistryClient::new(env, registry_id).register(owner, agent, &name, &skills, &1i128);
 }
 
+fn new_escrow(f: &F) -> Address {
+    f.env.register(
+        PaymentEscrowV3,
+        (
+            f.admin.clone(),
+            f.token_id.clone(),
+            f.registry_id.clone(),
+            f.settler.clone(),
+            f.arbiter.clone(),
+            WINDOW,
+        ),
+    )
+}
+
 fn setup() -> F {
     setup_in(Env::default())
 }
@@ -148,6 +162,17 @@ fn setup_in(env: Env) -> F {
     f
 }
 
+fn allow(f: &F, escrow: &Address, on: bool) -> TryResult {
+    signed(
+        &f.env,
+        &f.admin,
+        &f.ledger_id,
+        "set_escrow_allowed",
+        (escrow, on).into_val(&f.env),
+    );
+    f.ledger.try_set_escrow_allowed(escrow, &on)
+}
+
 fn job(env: &Env, n: u8) -> BytesN<16> {
     BytesN::from_array(env, &[n; 16])
 }
@@ -204,6 +229,41 @@ fn held_on(f: &F, escrow: &Address, n: u8, max: i128, amounts: &[i128]) -> Vec<B
 }
 fn held(f: &F, n: u8) -> BytesN<32> {
     held_on(f, &f.escrow_id, n, MAX, &[PRICE]).get(0).unwrap()
+}
+
+// ── allow-list ────────────────────────────────────────────────────────
+#[test]
+fn allow_list_is_admin_only_and_versioned() {
+    let f = setup();
+    let other = new_escrow(&f);
+    signed(
+        &f.env,
+        &f.stranger,
+        &f.ledger_id,
+        "set_escrow_allowed",
+        (&other, true).into_val(&f.env),
+    );
+    host_err(f.ledger.try_set_escrow_allowed(&other, &true));
+    // A v2 escrow and a plain account are both refused at allow time.
+    let v2 = f.env.register(
+        orizon_payment_escrow::PaymentEscrow,
+        (
+            f.admin.clone(),
+            f.token_id.clone(),
+            f.registry_id.clone(),
+            f.settler.clone(),
+        ),
+    );
+    assert_eq!(err(allow(&f, &v2, true)), Error::NotAllowed);
+    assert_eq!(
+        err(allow(&f, &Address::generate(&f.env), true)),
+        Error::NotAllowed
+    );
+    assert!(!f.ledger.escrow_allowed(&v2));
+    allow(&f, &other, true).unwrap().unwrap();
+    assert!(f.ledger.escrow_allowed(&other));
+    allow(&f, &other, false).unwrap().unwrap();
+    assert!(!f.ledger.escrow_allowed(&other));
 }
 
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
