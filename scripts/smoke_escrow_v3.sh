@@ -154,10 +154,19 @@ submit() {
   TX=("source=$signer" "tx_hash=$hash" "expert_url=$EXPERT/tx/$hash" "ledger:=$ledger" "created_at=$created")
 }
 
+# finish FIELD…: prints the line, then ends the run non-zero if the hash is
+# missing (exit 3) or a check after the send failed (ERROR set: exit 1).
+ERROR=""
 finish() {
-  emit "$@"
+  emit "$@" ${ERROR:+"error=$ERROR"}
   if [ "$HASH_MISSING" = 1 ]; then
     echo "✗ submitted, but the CLI logged no transaction hash: take it from expert_url" >&2
+  fi
+  if [ -n "$ERROR" ]; then
+    echo "✗ sent, but $ERROR" >&2
+    exit 1
+  fi
+  if [ "$HASH_MISSING" = 1 ]; then
     exit 3
   fi
 }
