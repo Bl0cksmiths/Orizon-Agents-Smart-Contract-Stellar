@@ -569,6 +569,42 @@ fn a_buyer_cannot_rate_a_disputed_hold() {
     assert_eq!(f.ledger.rep_state(&f.agent).weight, PRICE / 2);
 }
 
+// ── replay ────────────────────────────────────────────────────────────
+#[test]
+fn replayed_and_duplicate_ratings_are_refused() {
+    let f = setup();
+    // One agent paid twice in one settle: two holds, one job id.
+    let holds = held_on(&f, &f.escrow_id, 1, MAX, &[PRICE, PRICE]);
+    let (h0, h1) = (holds.get(0).unwrap(), holds.get(1).unwrap());
+    submit(&f, &h0, 90).unwrap().unwrap();
+    assert_eq!(err(submit(&f, &h0, 90)), Error::Replay);
+    submit(&f, &h1, 90).unwrap().unwrap(); // R-04: each paid step is its own slot
+    rate(&f, &h0, 40).unwrap().unwrap(); // the buyer's slot is apart from auto
+    assert_eq!(err(rate(&f, &h0, 40)), Error::Replay);
+    rate(&f, &h1, 40).unwrap().unwrap();
+    assert_eq!(f.ledger.rep_state(&f.agent).count, 4);
+    assert_eq!(f.ledger.payer_weight(&f.agent, &f.payer), 4 * PRICE);
+}
+
+#[test]
+fn the_same_hold_id_on_two_escrows_is_two_slots() {
+    let f = setup();
+    // A hold id derives from the payer, its nonce and the index, not the
+    // escrow: one nonce reused on two escrows gives the same id on both.
+    let other = new_escrow(&f);
+    allow(&f, &other, true).unwrap().unwrap();
+    let h = held(&f, 1);
+    let same = held_on(&f, &other, 1, MAX, &[PRICE]).get(0).unwrap();
+    assert_eq!(h, same);
+    submit(&f, &h, 90).unwrap().unwrap();
+    submit_signed(&f, &f.scorer, &f.scorer, &other, &same, 90, AUTO)
+        .unwrap()
+        .unwrap();
+    assert!(f.ledger.is_rated(&f.escrow_id, &h, &AUTO));
+    assert!(f.ledger.is_rated(&other, &h, &AUTO));
+    assert_eq!(f.ledger.rep_state(&f.agent).count, 2);
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
