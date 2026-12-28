@@ -234,7 +234,8 @@ The backend (FastAPI + Agno) orchestrates the intent, calls these contracts in o
 contract/
   shared/                 # #[contracttype] structs shared across contracts
   agent-registry/
-  reputation-ledger/
+  reputation-ledger/      # legacy (v2): history, read-only once v3 takes the writes
+  reputation-ledger-v3/   # ratings bound to escrow v3 receipts
   payment-escrow/
   payment-escrow-v3/      # held settlement, disputes, permissionless release
   escrow-v3-types/        # HoldState, HoldReceipt (escrow v3 + ledger v3)
