@@ -222,10 +222,60 @@ impl ReputationLedgerV3 {
         apply_rating(&env, &escrow, &r, rating_0_to_100, AUTO)
     }
 
+    /// Scorer only: amends the agent's record with a dispute the arbiter
+    /// upheld, i.e. the hold is Resolved with a refund (OD-S32-B). A rejected
+    /// dispute (0 bps) leaves no mark. Bumps `disputed`; adds no weight.
+    pub fn record_dispute(
+        env: Env,
+        caller: Address,
+        escrow: Address,
+        hold_id: BytesN<32>,
+    ) -> Result<(), Error> {
+        caller.require_auth();
+        if caller != scorer(&env)? {
+            return Err(Error::Unauthorized);
+        }
+        let r = checked_receipt(&env, &escrow, &hold_id)?;
+        if r.state != HoldState::Resolved || r.refunded <= 0 {
+            return Err(Error::ReceiptMismatch);
+        }
+        let seen = DataKey::Rated(escrow, r.hold_id.clone(), DISPUTE);
+        if env.storage().persistent().has(&seen) {
+            return Err(Error::Replay);
+        }
+        let mut state = decayed_state(&env, &r.agent_id);
+        state.disputed += 1;
+        let rep_key = DataKey::Rep(r.agent_id.clone());
+        env.storage().persistent().set(&rep_key, &state);
+        ttl::extend_persistent(&env, &rep_key);
+        env.storage().persistent().set(&seen, &true);
+        ttl::extend_persistent(&env, &seen);
+        env.events().publish(
+            (V3, symbol_short!("disputed"), r.agent_id),
+            (r.hold_id, r.job_id, r.payer),
+        );
+        Ok(())
+    }
+
     // ── views: the legacy ledger's, unchanged ──────────────────────────
     /// The agent's RepState decayed to now (nothing is written).
     pub fn rep_state(env: Env, agent_id: Symbol) -> RepState {
         decayed_state(&env, &agent_id)
+    }
+
+    /// `disputed × 10_000 / count`, clamped to 10_000: a dispute can be
+    /// recorded on a step whose automatic rating never landed.
+    pub fn dispute_rate_bps(env: Env, agent_id: Symbol) -> u32 {
+        let s = decayed_state(&env, &agent_id);
+        if s.count == 0 {
+            if s.disputed == 0 {
+                0
+            } else {
+                10_000
+            }
+        } else {
+            ((s.disputed as u64) * 10_000 / (s.count as u64)).min(10_000) as u32
+        }
     }
 
     /// Cumulative weight this payer has put behind the agent (never decayed).
