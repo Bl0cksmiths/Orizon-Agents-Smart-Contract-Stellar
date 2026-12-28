@@ -375,3 +375,12 @@ def test_a_settle_whose_hold_reads_back_without_a_release_time_still_prints_its_
 def test_a_dry_run_authorize_with_an_unexpected_return_prints_nothing(box):
     box.scenario["views"][ESCROW_USDC]["authorize"] = {"out": f'"{"f" * 64}"'}
     refused(box.run("authorize", "usdc", DRY_RUN="yes"), box, f"auth_id_of() said {AUTH_ID}")
+
+
+def test_a_failed_check_after_a_send_without_a_logged_hash_exits_1_naming_both(box):
+    box.scenario["invokes"][ESCROW_USDC]["authorize"] = {"out": f'"{"f" * 64}"', "err": "✅ Transaction submitted"}
+    allow_sends(box)
+    result = box.run("authorize", "usdc")
+    out = sent_but(result, box, f'authorize returned "{"f" * 64}", auth_id_of() said {AUTH_ID}')
+    assert (out["tx_hash"], out["expert_url"]) == (None, f"{EXPERT}/account/{PAYER}")
+    assert "the CLI logged no transaction hash" in result.stderr
