@@ -97,6 +97,16 @@ fn setup() -> F {
     setup_in(Env::default())
 }
 
+/// For the wasm-budget test, which must leave the snapshot tree clean.
+#[cfg(feature = "wasm-budget")]
+fn setup_without_snapshot() -> F {
+    setup_in(Env::new_with_config(
+        soroban_sdk::testutils::EnvTestConfig {
+            capture_snapshot_at_drop: false,
+        },
+    ))
+}
+
 fn setup_in(env: Env) -> F {
     env.ledger().set(LedgerInfo {
         timestamp: T0,
@@ -859,9 +869,82 @@ fn allow_and_role_event_shapes() {
     );
 }
 
+// ── submit and rate, measured on the built wasm ───────────────────────
+// `stellar contract build` first, then `cargo test --features wasm-budget`:
+// `contractimport!` reads the wasm at compile time, so a clean checkout
+// still compiles without the feature.
+#[cfg(feature = "wasm-budget")]
+mod wasm_ledger {
+    soroban_sdk::contractimport!(
+        file = "../../target/wasm32v1-none/release/orizon_reputation_ledger_v3.wasm"
+    );
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
 const WRITE_INSTRUCTIONS: i64 = 10_000_000;
 #[cfg(feature = "wasm-budget")]
 const WRITE_MEM_BYTES: i64 = 10 * 1024 * 1024;
+
+#[cfg(feature = "wasm-budget")]
+#[test]
+fn wasm_submit_and_rate_cost() {
+    let f = setup_without_snapshot();
+    let lid = f
+        .env
+        .register(wasm_ledger::WASM, (f.admin.clone(), f.scorer.clone()));
+    let l = wasm_ledger::Client::new(&f.env, &lid);
+    signed(
+        &f.env,
+        &f.admin,
+        &lid,
+        "set_escrow_allowed",
+        (&f.escrow_id, true).into_val(&f.env),
+    );
+    l.set_escrow_allowed(&f.escrow_id, &true);
+    let h = held(&f, 1);
+
+    signed(
+        &f.env,
+        &f.scorer,
+        &lid,
+        "submit_for_receipt",
+        (&f.scorer, &f.escrow_id, h.clone(), 90u32, AUTO).into_val(&f.env),
+    );
+    f.env.cost_estimate().budget().reset_unlimited();
+    l.submit_for_receipt(&f.scorer, &f.escrow_id, &h, &90, &AUTO);
+    let submit = f.env.cost_estimate().resources();
+
+    signed(
+        &f.env,
+        &f.payer,
+        &lid,
+        "rate",
+        (&f.payer, &f.escrow_id, h.clone(), 80u32).into_val(&f.env),
+    );
+    f.env.cost_estimate().budget().reset_unlimited();
+    l.rate(&f.payer, &f.escrow_id, &h, &80);
+    let rate = f.env.cost_estimate().resources();
+
+    for (name, r) in [("submit_for_receipt", submit), ("rate", rate)] {
+        std::println!(
+            "wasm {name}: instructions={} mem_bytes={} write_entries={} read_entries={}",
+            r.instructions,
+            r.mem_bytes,
+            r.write_entries,
+            r.memory_read_entries
+        );
+        assert!(
+            r.instructions < WRITE_INSTRUCTIONS,
+            "{name} instructions {}",
+            r.instructions
+        );
+        assert!(
+            r.mem_bytes < WRITE_MEM_BYTES,
+            "{name} mem_bytes {}",
+            r.mem_bytes
+        );
+    }
+    assert_eq!(l.rep_state(&f.agent).count, 2);
+}
