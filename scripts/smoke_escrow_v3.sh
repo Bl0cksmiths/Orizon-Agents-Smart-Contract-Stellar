@@ -152,6 +152,7 @@ submit() {
     TX=("source=$signer" "tx_hash:=null" "expert_url=$EXPERT/account/$(identity "$signer")")
     return
   fi
+  echo "✓ $step sent: $EXPERT/tx/$hash" >&2
   read -r ledger created < <(tx_meta "$hash")
   TX=("source=$signer" "tx_hash=$hash" "expert_url=$EXPERT/tx/$hash" "ledger:=$ledger" "created_at=$created")
 }
