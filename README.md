@@ -56,7 +56,9 @@ Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 
 Target: **Stellar mainnet** (production) + **testnet**, Protocol 22+. Payments settle in **USDC** via the Stellar Asset Contract (SEP-41).
 
-### ReputationLedger v2
+### ReputationLedger v2 (legacy: history, read-only)
+
+The scorer-asserted ledger the backend writes today. Once ReputationLedger v3 takes the writes, it stays deployed as the history source and readers add its state to v3's ([`docs/reputation-v3.md`](docs/reputation-v3.md)).
 
 Decayed, value-weighted, dispute-aware evidence store (Jøsang beta-reputation with a forgetting factor; ERC-8004 convention of raw evidence on-chain, complex aggregation off-chain):
 
