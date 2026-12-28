@@ -313,6 +313,13 @@ def test_a_release_horizon_answers_without_a_ledger_still_prints_its_line(box):
     out = line(result)
     assert (out["tx_hash"], out["ledger"], out["created_at"]) == (TX, None, "unknown")
 
+def test_a_sent_transaction_names_its_link_on_stderr(box):
+    """Should anything stop the run while Horizon is polled, the hash is already on the terminal."""
+    allow_sends(box)
+    result = box.run("release", "usdc", HOLD_ID)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == f"✓ release sent: {EXPERT}/tx/{TX}\n"
+
 def test_show_reads_the_hold_and_receipt(box):
     result = box.run("show", "usdc", HOLD_ID)
     assert result.returncode == 0, result.stderr
