@@ -19,7 +19,10 @@ from pathlib import Path
 
 # Book key → the wasm file its hash is listed under. A contract that records
 # its deployed hash in the book adds its row here.
-RECORDS = {"payment_escrow_v3_wasm_sha256": "orizon_payment_escrow_v3.wasm"}
+RECORDS = {
+    "payment_escrow_v3_wasm_sha256": "orizon_payment_escrow_v3.wasm",
+    "reputation_ledger_v3_wasm_sha256": "orizon_reputation_ledger_v3.wasm",
+}
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 # The `sha256sum` line format: text mode ("  ") or binary mode (" *").
