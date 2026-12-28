@@ -214,12 +214,15 @@ def test_authorize_refuses_a_payer_without_the_amount(box):
     refused(box.run("authorize", "usdc"), box, "orizon-usdc-payer holds 9999999")
 
 
-def test_authorize_fails_when_the_return_is_not_the_predicted_auth_id(box):
+def test_authorize_fails_when_the_return_is_not_the_predicted_auth_id_but_still_prints_its_line(box):
     box.scenario["invokes"][ESCROW_USDC]["authorize"] = signed("f" * 64)
     allow_sends(box)
-    result = box.run("authorize", "usdc")
-    assert result.returncode == 1
-    assert f"auth_id_of() said {AUTH_ID}" in result.stderr
+    error = f'authorize returned "{"f" * 64}", auth_id_of() said {AUTH_ID}'
+    out = sent_but(box.run("authorize", "usdc"), box, error)
+    assert out | TX_FIELDS == out
+    assert out["return"] == "f" * 64
+    # The prediction was wrong, so the line does not state it as the id.
+    assert "auth_id" not in out
 
 
 # ── settle ────────────────────────────────────────────────────────────
