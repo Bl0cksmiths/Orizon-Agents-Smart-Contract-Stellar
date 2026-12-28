@@ -341,3 +341,13 @@ def test_a_settle_whose_hold_cannot_be_read_back_still_prints_its_line(box):
     assert out | TX_FIELDS == out
     assert (out["hold_id"], out["return"]) == (HOLD_ID, [HOLD_ID])
     assert "release_after" not in out
+
+
+@pytest.mark.parametrize("hold_ids", [[], [HOLD_ID, "d" * 64]])
+def test_a_settle_that_returns_other_than_one_hold_id_still_prints_its_line(box, hold_ids):
+    box.scenario["invokes"][ESCROW_USDC]["settle"] = signed(hold_ids)
+    allow_sends(box)
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, f"settle returned {json.dumps(hold_ids)}, expected one hold id")
+    assert out | TX_FIELDS == out
+    assert out["return"] == hold_ids
+    assert "hold_id" not in out
