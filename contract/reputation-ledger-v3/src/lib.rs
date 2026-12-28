@@ -22,6 +22,20 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, BytesN, Env, Symbol,
 };
 
+/// The two PaymentEscrow v3 views the ledger reads. A generated client only:
+/// the receipt type comes from `orizon-escrow-v3-types`, never a local copy.
+mod escrow {
+    use orizon_escrow_v3_types::HoldReceipt;
+    use soroban_sdk::{contractclient, BytesN, Env};
+
+    #[allow(dead_code)]
+    #[contractclient(name = "EscrowClient")]
+    pub trait Escrow {
+        fn receipt(env: Env, hold_id: BytesN<32>) -> HoldReceipt;
+        fn version(env: Env) -> u32;
+    }
+}
+
 // ── the legacy ledger's decay constants, verbatim ────────────────────
 /// Length of one decay epoch in seconds (1 week).
 const EPOCH_SECONDS: u64 = 604_800;
@@ -158,6 +172,33 @@ impl ReputationLedgerV3 {
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Scorer, &scorer);
         ttl::extend_instance(&env);
+    }
+
+    /// Admin only. Allowing cross-calls the escrow's `version()` and requires
+    /// 3, so a v1 or v2 escrow (whose `receipt` takes a 16-byte id) or a
+    /// plain account is refused here with `NotAllowed`, not at the first
+    /// rating. Disallowing removes the entry; re-allowing probes again.
+    pub fn set_escrow_allowed(env: Env, escrow: Address, allowed: bool) -> Result<(), Error> {
+        admin(&env)?.require_auth();
+        let key = DataKey::Allowed(escrow.clone());
+        if allowed {
+            let version = escrow::EscrowClient::new(&env, &escrow).try_version();
+            if !matches!(version, Ok(Ok(ESCROW_VERSION))) {
+                return Err(Error::NotAllowed);
+            }
+            env.storage().persistent().set(&key, &true);
+            ttl::extend_persistent(&env, &key);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        ttl::extend_instance(&env);
+        env.events()
+            .publish((V3, symbol_short!("allow")), (escrow, allowed));
+        Ok(())
+    }
+
+    pub fn escrow_allowed(env: Env, escrow: Address) -> bool {
+        env.storage().persistent().has(&DataKey::Allowed(escrow))
     }
 
     pub fn scorer(env: Env) -> Result<Address, Error> {
