@@ -743,6 +743,85 @@ fn ttl_rating_records_extend_to_the_shared_maximum() {
     }
 }
 
+// ── event shapes (frozen for the S2-12 ingester) ──────────────────────
+#[test]
+fn rated_and_disputed_event_shapes() {
+    let f = setup();
+    let h = held(&f, 1);
+    let v3 = symbol_short!("v3");
+    submit(&f, &h, 90).unwrap().unwrap();
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.ledger_id),
+        vec![
+            &f.env,
+            (
+                f.ledger_id.clone(),
+                (v3.clone(), symbol_short!("rated"), f.agent.clone()).into_val(&f.env),
+                (
+                    h.clone(),
+                    job(&f.env, 1),
+                    f.payer.clone(),
+                    90u32,
+                    PRICE,
+                    AUTO
+                )
+                    .into_val(&f.env),
+            ),
+        ]
+    );
+    refunded(&f, &h, 10_000);
+    record_dispute(&f, &h).unwrap().unwrap();
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.ledger_id),
+        vec![
+            &f.env,
+            (
+                f.ledger_id.clone(),
+                (v3, symbol_short!("disputed"), f.agent.clone()).into_val(&f.env),
+                (h, job(&f.env, 1), f.payer.clone()).into_val(&f.env),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn allow_and_role_event_shapes() {
+    let f = setup();
+    let v3 = symbol_short!("v3");
+    allow(&f, &f.escrow_id, false).unwrap().unwrap();
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.ledger_id),
+        vec![
+            &f.env,
+            (
+                f.ledger_id.clone(),
+                (v3.clone(), symbol_short!("allow")).into_val(&f.env),
+                (f.escrow_id.clone(), false).into_val(&f.env),
+            ),
+        ]
+    );
+    let next = Address::generate(&f.env);
+    signed(
+        &f.env,
+        &f.admin,
+        &f.ledger_id,
+        "set_scorer",
+        (&next,).into_val(&f.env),
+    );
+    f.ledger.set_scorer(&next);
+    assert_eq!(
+        f.env.events().all().filter_by_contract(&f.ledger_id),
+        vec![
+            &f.env,
+            (
+                f.ledger_id.clone(),
+                (v3, symbol_short!("role")).into_val(&f.env),
+                (symbol_short!("scorer"), f.scorer.clone(), next).into_val(&f.env),
+            ),
+        ]
+    );
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
