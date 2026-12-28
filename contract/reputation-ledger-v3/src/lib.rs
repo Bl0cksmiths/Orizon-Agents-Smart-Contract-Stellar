@@ -99,6 +99,55 @@ pub enum Error {
     OutOfRange = 100,
 }
 
+/// Current decay epoch derived from the ledger timestamp.
+fn current_epoch(env: &Env) -> u64 {
+    env.ledger().timestamp() / EPOCH_SECONDS
+}
+
+/// Lazily decay `state` to `current` epoch: scale `sum_w` and `weight` by
+/// λ once per elapsed epoch (both scale together, so the mean is unchanged
+/// by pure decay). Beyond MAX_DECAY_EPOCHS the evidence is zeroed outright.
+/// Lifetime `count` / `disputed` are never decayed.
+fn decay_to(state: &mut RepState, current: u64) {
+    if current <= state.last_epoch {
+        return;
+    }
+    let delta = current - state.last_epoch;
+    if delta >= MAX_DECAY_EPOCHS {
+        state.sum_w = 0;
+        state.weight = 0;
+    } else {
+        for _ in 0..delta {
+            state.sum_w = state.sum_w * DECAY_NUM / DECAY_DEN;
+            state.weight = state.weight * DECAY_NUM / DECAY_DEN;
+        }
+    }
+    state.last_epoch = current;
+}
+
+/// Load the agent's RepState decayed to the current epoch — in memory only,
+/// nothing is written back (views must never write). Inside a submitted
+/// transaction the stored record and the instance get their lifetimes
+/// extended; that touches TTL only, never the data.
+fn decayed_state(env: &Env, agent_id: &Symbol) -> RepState {
+    let now = current_epoch(env);
+    let key = DataKey::Rep(agent_id.clone());
+    let stored: Option<RepState> = env.storage().persistent().get(&key);
+    if stored.is_some() {
+        ttl::extend_persistent(env, &key);
+    }
+    ttl::extend_instance(env);
+    let mut state = stored.unwrap_or(RepState {
+        sum_w: 0,
+        weight: 0,
+        count: 0,
+        disputed: 0,
+        last_epoch: now,
+    });
+    decay_to(&mut state, now);
+    state
+}
+
 #[contract]
 pub struct ReputationLedgerV3;
 
