@@ -281,6 +281,19 @@ impl ReputationLedgerV3 {
         Ok(())
     }
 
+    /// Admin only: hands the automatic-rating role to another key.
+    pub fn set_scorer(env: Env, new_scorer: Address) -> Result<(), Error> {
+        admin(&env)?.require_auth();
+        let old = scorer(&env)?;
+        env.storage().instance().set(&DataKey::Scorer, &new_scorer);
+        ttl::extend_instance(&env);
+        env.events().publish(
+            (V3, symbol_short!("role")),
+            (symbol_short!("scorer"), old, new_scorer),
+        );
+        Ok(())
+    }
+
     // ── views: the legacy ledger's, unchanged ──────────────────────────
     /// The agent's RepState decayed to now (nothing is written).
     pub fn rep_state(env: Env, agent_id: Symbol) -> RepState {
