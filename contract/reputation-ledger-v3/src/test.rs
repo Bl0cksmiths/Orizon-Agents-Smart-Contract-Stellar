@@ -253,6 +253,26 @@ fn submit_signed(
 fn submit(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
     submit_signed(f, &f.scorer, &f.scorer, &f.escrow_id, h, rating, AUTO)
 }
+fn rate_signed(
+    f: &F,
+    signer: &Address,
+    payer: &Address,
+    escrow: &Address,
+    h: &BytesN<32>,
+    rating: u32,
+) -> TryResult {
+    signed(
+        &f.env,
+        signer,
+        &f.ledger_id,
+        "rate",
+        (payer, escrow, h.clone(), rating).into_val(&f.env),
+    );
+    f.ledger.try_rate(payer, escrow, h, &rating)
+}
+fn rate(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
+    rate_signed(f, &f.payer, &f.payer, &f.escrow_id, h, rating)
+}
 fn record_dispute_signed(f: &F, signer: &Address, caller: &Address, h: &BytesN<32>) -> TryResult {
     signed(
         &f.env,
@@ -382,6 +402,28 @@ fn submit_by_anyone_but_the_scorer_fails() {
 }
 
 #[test]
+fn ratings_out_of_range_or_of_another_kind_are_refused() {
+    let f = setup();
+    let h = held(&f, 1);
+    assert_eq!(err(submit(&f, &h, 101)), Error::OutOfRange);
+    assert_eq!(
+        err(submit_signed(
+            &f,
+            &f.scorer,
+            &f.scorer,
+            &f.escrow_id,
+            &h,
+            90,
+            BUYER
+        )),
+        Error::OutOfRange
+    );
+    assert_eq!(err(rate(&f, &h, 101)), Error::OutOfRange);
+    submit(&f, &h, 100).unwrap().unwrap();
+    rate(&f, &h, 0).unwrap().unwrap();
+}
+
+#[test]
 fn a_disputed_hold_takes_no_automatic_rating() {
     let f = setup();
     let h = held(&f, 1);
@@ -402,6 +444,7 @@ fn weight_is_what_was_charged_after_a_refund() {
     assert_eq!(f.ledger.rep_state(&f.agent).weight, PRICE - PRICE / 4);
     refunded(&f, &h2, 10_000);
     assert_eq!(err(submit(&f, &h2, 0)), Error::NotSettled); // nothing charged
+    assert_eq!(err(rate(&f, &h2, 0)), Error::NotSettled);
 }
 
 #[test]
@@ -446,6 +489,83 @@ fn a_dispute_is_recorded_only_when_the_arbiter_refunds() {
     assert_eq!(err(record_dispute(&f, &h)), Error::Replay);
     assert!(f.ledger.is_rated(&f.escrow_id, &h, &DISPUTE));
     assert_eq!(f.ledger.dispute_rate_bps(&f.agent), 10_000);
+}
+
+// ── rate ──────────────────────────────────────────────────────────────
+#[test]
+fn the_payer_signs_its_own_rating_and_nothing_else() {
+    let f = setup();
+    let h = held(&f, 1);
+    rate(&f, &h, 80).unwrap().unwrap();
+    assert_eq!(
+        f.env.auths(),
+        std::vec![(
+            f.payer.clone(),
+            AuthorizedInvocation {
+                function: AuthorizedFunction::Contract((
+                    f.ledger_id.clone(),
+                    Symbol::new(&f.env, "rate"),
+                    (&f.payer, &f.escrow_id, h.clone(), 80u32).into_val(&f.env)
+                )),
+                sub_invocations: std::vec![],
+            }
+        )]
+    );
+    let s = f.ledger.rep_state(&f.agent);
+    assert_eq!((s.sum_w, s.weight, s.count), (80 * 100 * PRICE, PRICE, 1));
+    assert!(f.ledger.is_rated(&f.escrow_id, &h, &BUYER));
+}
+
+#[test]
+fn a_forged_payer_is_refused() {
+    let f = setup();
+    let h = held(&f, 1);
+    // The stranger signs as itself: not the receipt's payer.
+    assert_eq!(
+        err(rate_signed(
+            &f,
+            &f.stranger,
+            &f.stranger,
+            &f.escrow_id,
+            &h,
+            100
+        )),
+        Error::ReceiptMismatch
+    );
+    // The stranger names the payer without the payer's signature.
+    host_err(rate_signed(
+        &f,
+        &f.stranger,
+        &f.payer,
+        &f.escrow_id,
+        &h,
+        100,
+    ));
+    assert_eq!(f.ledger.rep_state(&f.agent).count, 0);
+}
+
+#[test]
+fn a_self_paid_rating_is_refused() {
+    let f = setup();
+    // The payer owns this agent and paid for its step: no buyer rating.
+    let h = held_for(&f, &f.escrow_id, &f.own_agent, 1, MAX, &[PRICE])
+        .get(0)
+        .unwrap();
+    assert_eq!(err(rate(&f, &h, 100)), Error::ReceiptMismatch);
+    assert_eq!(f.ledger.rep_state(&f.own_agent).count, 0);
+    assert_eq!(f.ledger.payer_weight(&f.own_agent, &f.payer), 0);
+}
+
+#[test]
+fn a_buyer_cannot_rate_a_disputed_hold() {
+    let f = setup();
+    let h = held(&f, 1);
+    open_dispute(&f, &h);
+    assert_eq!(err(rate(&f, &h, 10)), Error::NotSettled);
+    // After the arbiter's resolve, the buyer rates what it was charged.
+    resolve(&f, &h, 5_000);
+    rate(&f, &h, 10).unwrap().unwrap();
+    assert_eq!(f.ledger.rep_state(&f.agent).weight, PRICE / 2);
 }
 
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
