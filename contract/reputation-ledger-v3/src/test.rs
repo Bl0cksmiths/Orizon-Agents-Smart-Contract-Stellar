@@ -723,6 +723,26 @@ fn decay_matches_the_legacy_ledger_exactly() {
     );
 }
 
+// ── TTL ───────────────────────────────────────────────────────────────
+#[test]
+fn ttl_rating_records_extend_to_the_shared_maximum() {
+    let f = setup();
+    let h = held(&f, 1);
+    submit(&f, &h, 90).unwrap().unwrap();
+    let want = f.env.storage().max_ttl().min(ttl::EXTEND_TO);
+    for key in [
+        DataKey::Rep(f.agent.clone()),
+        DataKey::Rated(f.escrow_id.clone(), h.clone(), AUTO),
+        DataKey::PayerW(f.agent.clone(), f.payer.clone()),
+        DataKey::Allowed(f.escrow_id.clone()),
+    ] {
+        let got = f
+            .env
+            .as_contract(&f.ledger_id, || f.env.storage().persistent().get_ttl(&key));
+        assert_eq!(got, want);
+    }
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
