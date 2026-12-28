@@ -264,6 +264,22 @@ fn open_dispute(f: &F, h: &BytesN<32>) {
     );
     f.escrow.open_dispute(&f.payer, h, &reason);
 }
+fn resolve(f: &F, h: &BytesN<32>, bps: u32) {
+    let note = BytesN::from_array(&f.env, &[8; 32]);
+    signed(
+        &f.env,
+        &f.arbiter,
+        &f.escrow_id,
+        "resolve",
+        (&f.arbiter, h.clone(), bps, note.clone()).into_val(&f.env),
+    );
+    f.escrow.resolve(&f.arbiter, h, &bps, &note);
+}
+/// A dispute the arbiter upheld with a refund of `bps`.
+fn refunded(f: &F, h: &BytesN<32>, bps: u32) {
+    open_dispute(f, h);
+    resolve(f, h, bps);
+}
 fn err<T: core::fmt::Debug>(r: TryResult<T>) -> Error {
     match r {
         Err(Ok(e)) => e,
@@ -350,6 +366,41 @@ fn submit_by_anyone_but_the_scorer_fails() {
         AUTO,
     ));
     assert_eq!(f.ledger.rep_state(&f.agent).count, 0);
+}
+
+#[test]
+fn a_disputed_hold_takes_no_automatic_rating() {
+    let f = setup();
+    let h = held(&f, 1);
+    open_dispute(&f, &h);
+    assert_eq!(err(submit(&f, &h, 90)), Error::NotSettled);
+    // Once the arbiter rejects the dispute, the full amount was charged.
+    resolve(&f, &h, 0);
+    submit(&f, &h, 90).unwrap().unwrap();
+    assert_eq!(f.ledger.rep_state(&f.agent).weight, PRICE);
+}
+
+#[test]
+fn weight_is_what_was_charged_after_a_refund() {
+    let f = setup();
+    let (h1, h2) = (held(&f, 1), held(&f, 2));
+    refunded(&f, &h1, 2_500);
+    submit(&f, &h1, 30).unwrap().unwrap();
+    assert_eq!(f.ledger.rep_state(&f.agent).weight, PRICE - PRICE / 4);
+    refunded(&f, &h2, 10_000);
+    assert_eq!(err(submit(&f, &h2, 0)), Error::NotSettled); // nothing charged
+}
+
+#[test]
+fn over_weight_receipts_are_clamped_never_caller_weighted() {
+    let f = setup();
+    // There is no weight argument at all: the receipt is the only source.
+    let big = 3 * MAX_WEIGHT;
+    let h = held_on(&f, &f.escrow_id, 1, big, &[big]).get(0).unwrap();
+    submit(&f, &h, 50).unwrap().unwrap();
+    let s = f.ledger.rep_state(&f.agent);
+    assert_eq!((s.weight, s.sum_w), (MAX_WEIGHT, 50 * 100 * MAX_WEIGHT));
+    assert_eq!(f.ledger.payer_weight(&f.agent, &f.payer), MAX_WEIGHT);
 }
 
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
