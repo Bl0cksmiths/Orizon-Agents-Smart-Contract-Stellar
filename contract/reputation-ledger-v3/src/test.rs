@@ -605,6 +605,63 @@ fn the_same_hold_id_on_two_escrows_is_two_slots() {
     assert_eq!(f.ledger.rep_state(&f.agent).count, 2);
 }
 
+// ── unsettled holds and unlisted escrows ──────────────────────────────
+#[test]
+fn unsettled_or_unknown_hold_is_not_settled() {
+    let f = setup();
+    // An authorization that was never settled has no hold at index 0.
+    let env = &f.env;
+    let nonce = BytesN::from_array(env, &[5; 16]);
+    let label = symbol_short!("pln");
+    let exp = T0 + 3_600;
+    let transfer = [MockAuthInvoke {
+        contract: &f.token_id,
+        fn_name: "transfer",
+        args: (&f.payer, &f.escrow_id, MAX).into_val(env),
+        sub_invokes: &[],
+    }];
+    env.mock_auths(&[MockAuth {
+        address: &f.payer,
+        invoke: &MockAuthInvoke {
+            contract: &f.escrow_id,
+            fn_name: "authorize",
+            args: (&f.payer, nonce.clone(), label.clone(), MAX, exp).into_val(env),
+            sub_invokes: &transfer,
+        },
+    }]);
+    let auth = f.escrow.authorize(&f.payer, &nonce, &label, &MAX, &exp);
+    let unsettled = hold_id(env, &auth, 0);
+    assert_eq!(err(submit(&f, &unsettled, 90)), Error::NotSettled);
+    assert_eq!(err(rate(&f, &unsettled, 90)), Error::NotSettled);
+    let made_up = BytesN::from_array(env, &[0; 32]);
+    assert_eq!(err(submit(&f, &made_up, 90)), Error::NotSettled);
+    assert_eq!(err(rate(&f, &made_up, 90)), Error::NotSettled);
+    assert_eq!(err(record_dispute(&f, &made_up)), Error::NotSettled);
+}
+
+#[test]
+fn escrow_not_on_the_allow_list_is_refused() {
+    let f = setup();
+    let other = new_escrow(&f);
+    let h = held_on(&f, &other, 1, MAX, &[PRICE]).get(0).unwrap();
+    assert_eq!(
+        err(submit_signed(
+            &f, &f.scorer, &f.scorer, &other, &h, 90, AUTO
+        )),
+        Error::NotAllowed
+    );
+    assert_eq!(
+        err(rate_signed(&f, &f.payer, &f.payer, &other, &h, 90)),
+        Error::NotAllowed
+    );
+    // Disallowing stops new ratings on an escrow that was allowed.
+    let h0 = held(&f, 2);
+    allow(&f, &f.escrow_id, false).unwrap().unwrap();
+    assert_eq!(err(submit(&f, &h0, 90)), Error::NotAllowed);
+    assert_eq!(err(rate(&f, &h0, 90)), Error::NotAllowed);
+    assert_eq!(err(record_dispute(&f, &h0)), Error::NotAllowed);
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
