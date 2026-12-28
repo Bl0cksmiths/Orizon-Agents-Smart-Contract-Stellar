@@ -255,21 +255,24 @@ if held < payout:
     REGISTERED="$(view "$(book agent_registry)" owner_of --id "$AGENT_ID" | unquote)" \
       || fail "$AGENT_ID is not registered: run register-agent first"
     [ "$REGISTERED" = "$OWNER" ] || fail "$AGENT_ID is registered to $REGISTERED, not $OWNER_ID ($OWNER)"
+    RETURNED="$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["max_amount"]) - int(sys.argv[2]))' "$AUTH" "$PAYOUT")"
     JOB_ID="$(random_hex16)"
     submit settle "$SETTLER_ID" "$ESCROW" settle --caller "$SETTLER" --auth_id "$AUTH_ID" \
       --job_id "$JOB_ID" --payouts "[{\"agent_id\":\"$AGENT_ID\",\"amount\":\"$PAYOUT\"}]"
+    SENT=("asset=$ASSET" "escrow=$ESCROW" "auth_id=$AUTH_ID" "job_id=$JOB_ID" "agent_id=$AGENT_ID"
+      "owner=$OWNER" "held=$PAYOUT" "returned=$RETURNED" "${TX[@]}" "return:=$RETURN")
     HOLD_ID="$(python3 -c 'import json,sys; (h,) = json.loads(sys.argv[1]); print(h)' "$RETURN")" \
       || fail "settle returned $RETURN, expected one hold id"
     RELEASE=()
     if [ "$DRY_RUN" != "yes" ]; then
-      HOLD="$(view "$ESCROW" hold --hold_id "$HOLD_ID")" || fail "hold $HOLD_ID did not read back"
+      HOLD="$(view "$ESCROW" hold --hold_id "$HOLD_ID")" || {
+        cat "$TMP/view.log" >&2
+        sent_but "hold $HOLD_ID did not read back" step=settle "hold_id=$HOLD_ID" "${SENT[@]}"
+      }
       RELEASE_AFTER="$(field "$HOLD" release_after)"
       RELEASE=("release_after:=$RELEASE_AFTER" "release_after_utc=$(utc "$RELEASE_AFTER")")
     fi
-    finish step=settle "asset=$ASSET" "escrow=$ESCROW" "auth_id=$AUTH_ID" "job_id=$JOB_ID" \
-      "hold_id=$HOLD_ID" "agent_id=$AGENT_ID" "owner=$OWNER" "held=$PAYOUT" \
-      "returned=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["max_amount"]) - int(sys.argv[2]))' "$AUTH" "$PAYOUT")" \
-      "${RELEASE[@]}" "${TX[@]}" "return:=$RETURN"
+    finish step=settle "hold_id=$HOLD_ID" "${SENT[@]}" "${RELEASE[@]}"
     ;;
 
   release)
