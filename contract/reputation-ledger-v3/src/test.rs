@@ -367,6 +367,7 @@ fn automatic_rating_takes_everything_from_the_receipt() {
     let s = f.ledger.rep_state(&f.agent);
     assert_eq!((s.sum_w, s.weight, s.count), (90 * 100 * PRICE, PRICE, 1));
     assert_eq!(f.ledger.payer_weight(&f.agent, &f.payer), PRICE);
+    assert_eq!(f.ledger.avg_bps(&f.agent), 9_000);
     assert!(f.ledger.is_rated(&f.escrow_id, &h, &AUTO));
     assert!(!f.ledger.is_rated(&f.escrow_id, &h, &BUYER));
 }
