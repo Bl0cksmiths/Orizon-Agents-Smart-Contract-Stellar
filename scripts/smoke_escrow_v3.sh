@@ -130,8 +130,10 @@ tx_meta() {
 }
 
 # submit STEP SIGNER_ID CONTRACT FN ARGS…: sends (or, with DRY_RUN, simulates)
-# and sets RETURN plus TX, the line's transaction fields. HASH_MISSING=1 when
-# the CLI logged no signed hash: the line is still printed, then exit 3.
+# and sets RETURN plus TX, the line's transaction fields. A sent one's link
+# goes to stderr at once, before Horizon is polled. HASH_MISSING=1 when the
+# CLI logged no signed hash: the line is still printed, then exit 3. After a
+# send, a failed check calls sent_but, never fail: the line must print.
 HASH_MISSING=0
 submit() {
   local step="$1" signer="$2" contract="$3" account hash ledger created
