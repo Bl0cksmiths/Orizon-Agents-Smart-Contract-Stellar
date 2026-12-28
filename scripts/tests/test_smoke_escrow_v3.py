@@ -351,3 +351,8 @@ def test_a_settle_that_returns_other_than_one_hold_id_still_prints_its_line(box,
     assert out | TX_FIELDS == out
     assert out["return"] == hold_ids
     assert "hold_id" not in out
+
+
+def test_a_dry_run_settle_with_an_unexpected_return_prints_nothing(box):
+    box.scenario["views"][ESCROW_USDC]["settle"] = {"out": "[]"}
+    refused(box.run("settle", "usdc", AUTH_ID, DRY_RUN="yes"), box, "settle returned [], expected one hold id")
