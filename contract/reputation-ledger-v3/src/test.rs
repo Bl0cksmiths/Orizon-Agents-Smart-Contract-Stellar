@@ -253,6 +253,19 @@ fn submit_signed(
 fn submit(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
     submit_signed(f, &f.scorer, &f.scorer, &f.escrow_id, h, rating, AUTO)
 }
+fn record_dispute_signed(f: &F, signer: &Address, caller: &Address, h: &BytesN<32>) -> TryResult {
+    signed(
+        &f.env,
+        signer,
+        &f.ledger_id,
+        "record_dispute",
+        (caller, &f.escrow_id, h.clone()).into_val(&f.env),
+    );
+    f.ledger.try_record_dispute(caller, &f.escrow_id, h)
+}
+fn record_dispute(f: &F, h: &BytesN<32>) -> TryResult {
+    record_dispute_signed(f, &f.scorer, &f.scorer, h)
+}
 fn open_dispute(f: &F, h: &BytesN<32>) {
     let reason = BytesN::from_array(&f.env, &[9; 32]);
     signed(
@@ -401,6 +414,38 @@ fn over_weight_receipts_are_clamped_never_caller_weighted() {
     let s = f.ledger.rep_state(&f.agent);
     assert_eq!((s.weight, s.sum_w), (MAX_WEIGHT, 50 * 100 * MAX_WEIGHT));
     assert_eq!(f.ledger.payer_weight(&f.agent, &f.payer), MAX_WEIGHT);
+}
+
+// ── record_dispute ────────────────────────────────────────────────────
+#[test]
+fn a_dispute_is_recorded_only_when_the_arbiter_refunds() {
+    let f = setup();
+    let (h, rejected) = (held(&f, 1), held(&f, 2));
+    submit(&f, &h, 90).unwrap().unwrap();
+    // Held, Disputed, and a dispute the arbiter rejected leave no mark.
+    assert_eq!(err(record_dispute(&f, &h)), Error::ReceiptMismatch);
+    open_dispute(&f, &h);
+    assert_eq!(err(record_dispute(&f, &h)), Error::ReceiptMismatch);
+    refunded(&f, &rejected, 0);
+    assert_eq!(err(record_dispute(&f, &rejected)), Error::ReceiptMismatch);
+    // Only the scorer records one.
+    resolve(&f, &h, 5_000);
+    assert_eq!(
+        err(record_dispute_signed(&f, &f.stranger, &f.stranger, &h)),
+        Error::Unauthorized
+    );
+    host_err(record_dispute_signed(&f, &f.stranger, &f.scorer, &h));
+
+    let before = f.ledger.rep_state(&f.agent);
+    record_dispute(&f, &h).unwrap().unwrap();
+    let after = f.ledger.rep_state(&f.agent);
+    assert_eq!(
+        (after.disputed, after.weight, after.count),
+        (1, before.weight, before.count)
+    );
+    assert_eq!(err(record_dispute(&f, &h)), Error::Replay);
+    assert!(f.ledger.is_rated(&f.escrow_id, &h, &DISPUTE));
+    assert_eq!(f.ledger.dispute_rate_bps(&f.agent), 10_000);
 }
 
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
