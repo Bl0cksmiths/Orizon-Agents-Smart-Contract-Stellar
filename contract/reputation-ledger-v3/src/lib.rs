@@ -197,6 +197,56 @@ impl ReputationLedgerV3 {
         Ok(())
     }
 
+    /// Scorer only: the platform's automatic rating of one paid step.
+    /// Accepted while the hold is Held, Released or Resolved with something
+    /// charged; a Disputed hold waits for the arbiter (`NotSettled`).
+    pub fn submit_for_receipt(
+        env: Env,
+        caller: Address,
+        escrow: Address,
+        hold_id: BytesN<32>,
+        rating_0_to_100: u32,
+        kind: Symbol,
+    ) -> Result<(), Error> {
+        caller.require_auth();
+        if caller != scorer(&env)? {
+            return Err(Error::Unauthorized);
+        }
+        if rating_0_to_100 > 100 || kind != AUTO {
+            return Err(Error::OutOfRange);
+        }
+        let r = checked_receipt(&env, &escrow, &hold_id)?;
+        if r.state == HoldState::Disputed {
+            return Err(Error::NotSettled);
+        }
+        apply_rating(&env, &escrow, &r, rating_0_to_100, AUTO)
+    }
+
+    // ── views: the legacy ledger's, unchanged ──────────────────────────
+    /// The agent's RepState decayed to now (nothing is written).
+    pub fn rep_state(env: Env, agent_id: Symbol) -> RepState {
+        decayed_state(&env, &agent_id)
+    }
+
+    /// Cumulative weight this payer has put behind the agent (never decayed).
+    pub fn payer_weight(env: Env, agent_id: Symbol, payer: Address) -> i128 {
+        let key = DataKey::PayerW(agent_id, payer);
+        let paid: Option<i128> = env.storage().persistent().get(&key);
+        if paid.is_some() {
+            ttl::extend_persistent(&env, &key);
+        }
+        ttl::extend_instance(&env);
+        paid.unwrap_or(0)
+    }
+
+    // ── views: ledger v3 ───────────────────────────────────────────────
+    /// Whether this hold on this escrow has a rating (or dispute) of `kind`.
+    pub fn is_rated(env: Env, escrow: Address, hold_id: BytesN<32>, rater_kind: Symbol) -> bool {
+        env.storage()
+            .persistent()
+            .has(&DataKey::Rated(escrow, hold_id, rater_kind))
+    }
+
     pub fn escrow_allowed(env: Env, escrow: Address) -> bool {
         env.storage().persistent().has(&DataKey::Allowed(escrow))
     }
@@ -226,6 +276,72 @@ fn scorer(env: &Env) -> Result<Address, Error> {
         .instance()
         .get(&DataKey::Scorer)
         .ok_or(Error::NotFound)
+}
+
+/// The allow-list, then the escrow's `receipt`, then the id it echoes. A
+/// missing hold (an authorization never settled, or a made-up id) comes back
+/// from the escrow as an error and is `NotSettled` here, not a trap.
+fn checked_receipt(
+    env: &Env,
+    escrow: &Address,
+    hold_id: &BytesN<32>,
+) -> Result<HoldReceipt, Error> {
+    let allowed = DataKey::Allowed(escrow.clone());
+    if !env.storage().persistent().has(&allowed) {
+        return Err(Error::NotAllowed);
+    }
+    ttl::extend_persistent(env, &allowed);
+    let r = match escrow::EscrowClient::new(env, escrow).try_receipt(hold_id) {
+        Ok(Ok(r)) => r,
+        _ => return Err(Error::NotSettled),
+    };
+    if &r.hold_id != hold_id {
+        return Err(Error::ReceiptMismatch);
+    }
+    Ok(r)
+}
+
+#[allow(deprecated)]
+fn apply_rating(
+    env: &Env,
+    escrow: &Address,
+    r: &HoldReceipt,
+    rating: u32,
+    rater: Symbol,
+) -> Result<(), Error> {
+    let weight = r.amount.min(MAX_WEIGHT);
+    let seen = DataKey::Rated(escrow.clone(), r.hold_id.clone(), rater.clone());
+    if env.storage().persistent().has(&seen) {
+        return Err(Error::Replay);
+    }
+    let mut state = decayed_state(env, &r.agent_id);
+    state.sum_w += (rating as i128) * 100 * weight;
+    state.weight += weight;
+    state.count += 1;
+
+    let rep_key = DataKey::Rep(r.agent_id.clone());
+    env.storage().persistent().set(&rep_key, &state);
+    ttl::extend_persistent(env, &rep_key);
+    env.storage().persistent().set(&seen, &true);
+    ttl::extend_persistent(env, &seen);
+    let payer_key = DataKey::PayerW(r.agent_id.clone(), r.payer.clone());
+    let paid: i128 = env.storage().persistent().get(&payer_key).unwrap_or(0);
+    env.storage().persistent().set(&payer_key, &(paid + weight));
+    ttl::extend_persistent(env, &payer_key);
+    ttl::extend_instance(env);
+
+    env.events().publish(
+        (V3, symbol_short!("rated"), r.agent_id.clone()),
+        (
+            r.hold_id.clone(),
+            r.job_id.clone(),
+            r.payer.clone(),
+            rating,
+            weight,
+            rater,
+        ),
+    );
+    Ok(())
 }
 
 #[cfg(test)]
