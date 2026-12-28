@@ -305,6 +305,14 @@ def test_release_pays_the_owner_signed_by_a_key_with_no_role(box):
     assert (out["owner"], out["amount"], out["return"]) == (OWNER, "8000000", "8000000")
 
 
+def test_a_release_horizon_answers_without_a_ledger_still_prints_its_line(box):
+    box.scenario["horizon"] = {f"/transactions/{TX}": {"status": "pending"}}
+    allow_sends(box)
+    result = box.run("release", "usdc", HOLD_ID)
+    assert result.returncode == 0, result.stderr
+    out = line(result)
+    assert (out["tx_hash"], out["ledger"], out["created_at"]) == (TX, None, "unknown")
+
 def test_show_reads_the_hold_and_receipt(box):
     result = box.run("show", "usdc", HOLD_ID)
     assert result.returncode == 0, result.stderr
