@@ -47,7 +47,8 @@ Admin: `GA7AI5TAJEZA27I666DSJC4MUJYBEWUYNNZWPU7R2ONA7IZQVO6R5OQV`
 | crate | purpose |
 | --- | --- |
 | `agent-registry` | ERC-8004-style identity, skills, price catalog |
-| `reputation-ledger` | decayed, value-weighted rating evidence per agent (v2) |
+| `reputation-ledger` | decayed, value-weighted rating evidence per agent (v2; legacy history, read-only once v3 takes the writes) |
+| `reputation-ledger-v3` | ReputationLedger v3: every rating checked against an allow-listed escrow v3 receipt (agent, job, payer, weight from the receipt), payer-signed `rate`, refunded disputes. Interface and the legacy history path: [`docs/reputation-v3.md`](docs/reputation-v3.md) |
 | `payment-escrow` | x402-style USDC escrow (v2): custody at authorize, per-operator payouts at settle, payer reclaim |
 | `payment-escrow-v3` | escrow v3: custody at authorize, one hold per payout at settle, payer dispute inside a 24 h window, arbiter resolve, permissionless release after it. Deployed on testnet 24 Dec 2026 (S2-21). Interface: [`docs/escrow-v3-interface.md`](docs/escrow-v3-interface.md) |
 | `escrow-v3-types` | `HoldState` and `HoldReceipt`, shared by escrow v3 and ReputationLedger v3 (not a contract) |
