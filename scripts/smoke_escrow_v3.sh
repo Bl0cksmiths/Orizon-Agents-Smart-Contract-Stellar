@@ -13,7 +13,10 @@
 #
 # Every command prints one JSON line on stdout. A submitted one carries
 # tx_hash, expert_url, ledger and created_at; the hash is the one the CLI
-# logs when it signs. DRY_RUN=yes runs every check, then simulates the call
+# logs when it signs. A check that fails after the send still prints the
+# line, with the problem in "error", then exits 1: the transaction is on
+# chain, so do not send it again. Exit 3 means it was sent but the CLI
+# logged no hash. DRY_RUN=yes runs every check, then simulates the call
 # (--send=no) and prints its line with "dry_run": true and the simulated
 # return. Nothing is signed or sent then.
 #
@@ -114,12 +117,14 @@ print(json.dumps(line))
 PY
 }
 
-# Ledger and close time of a submitted transaction, once Horizon has it.
+# Ledger and close time of a submitted transaction, once Horizon has it;
+# "null unknown" when it never does, or answers without them.
 tx_meta() {
   local body
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if body="$(curl -fsS --max-time 10 -A "$USER_AGENT" "$HORIZON/transactions/$1" 2>/dev/null)"; then
-      python3 -c 'import json,sys; t=json.loads(sys.argv[1]); print(t["ledger"], t["created_at"])' "$body"
+      python3 -c 'import json,sys; t=json.loads(sys.argv[1]); print(int(t["ledger"]), t["created_at"])' "$body" 2>/dev/null \
+        || echo "null unknown"
       return
     fi
     sleep 2
@@ -128,38 +133,64 @@ tx_meta() {
 }
 
 # submit STEP SIGNER_ID CONTRACT FN ARGS…: sends (or, with DRY_RUN, simulates)
-# and sets RETURN plus TX, the line's transaction fields. HASH_MISSING=1 when
-# the CLI logged no signed hash: the line is still printed, then exit 3.
+# and sets RETURN plus TX, the line's transaction fields. A sent one's link
+# goes to stderr at once, before Horizon is polled. HASH_MISSING=1 when the
+# CLI logged no signed hash: the line is still printed, then exit 3. After a
+# send, a failed check calls sent_but, never fail: the line must print.
 HASH_MISSING=0
 submit() {
-  local step="$1" signer="$2" contract="$3" hash ledger created
+  local step="$1" signer="$2" contract="$3" account hash ledger created
   shift 3
+  # Looked up before the send, so nothing after it can fail on the lookup.
+  account="$(identity "$signer")"
   if [ "$DRY_RUN" = "yes" ]; then
     RETURN="$(stellar contract invoke --id "$contract" --network "$NETWORK" \
-      --source-account "$(identity "$signer")" --send=no -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
+      --source-account "$account" --send=no -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
       || { cat "$TMP/$step.log" >&2; fail "$step did not simulate"; }
     TX=("dry_run:=true" "source=$signer")
     return
   fi
   RETURN="$(stellar contract invoke --id "$contract" --network "$NETWORK" \
     --source-account "$signer" --send=yes -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
-    || { cat "$TMP/$step.log" >&2; fail "$step failed (if it was submitted, see $EXPERT/account/$(identity "$signer"))"; }
+    || { cat "$TMP/$step.log" >&2; fail "$step failed (if it was submitted, see $EXPERT/account/$account)"; }
   hash="$(sed -n 's/.*Signing transaction: \([0-9a-f]\{64\}\).*/\1/p' "$TMP/$step.log" | tail -n1)"
   if [ -z "$hash" ]; then
     HASH_MISSING=1
-    TX=("source=$signer" "tx_hash:=null" "expert_url=$EXPERT/account/$(identity "$signer")")
+    TX=("source=$signer" "tx_hash:=null" "expert_url=$EXPERT/account/$account")
     return
   fi
+  echo "✓ $step sent: $EXPERT/tx/$hash" >&2
   read -r ledger created < <(tx_meta "$hash")
   TX=("source=$signer" "tx_hash=$hash" "expert_url=$EXPERT/tx/$hash" "ledger:=$ledger" "created_at=$created")
 }
 
+# finish FIELD…: prints the line, then ends the run non-zero if the hash is
+# missing (exit 3) or a check after the send failed (ERROR set: exit 1).
+ERROR=""
 finish() {
-  emit "$@"
+  emit "$@" ${ERROR:+"error=$ERROR"}
   if [ "$HASH_MISSING" = 1 ]; then
     echo "✗ submitted, but the CLI logged no transaction hash: take it from expert_url" >&2
+  fi
+  if [ -n "$ERROR" ]; then
+    echo "✗ sent, but $ERROR" >&2
+    exit 1
+  fi
+  if [ "$HASH_MISSING" = 1 ]; then
     exit 3
   fi
+}
+
+# sent_but ERROR FIELD…: a check after the send failed. The transaction is on
+# chain all the same, so its line still prints, carrying ERROR, before the
+# exit. In a dry run nothing was sent: a plain failure.
+sent_but() {
+  if [ "$DRY_RUN" = "yes" ]; then
+    fail "$1"
+  fi
+  ERROR="$1"
+  shift
+  finish "$@"
 }
 
 TMP="$(mktemp -d)"
@@ -202,10 +233,11 @@ case "$COMMAND" in
       || fail "$ESCROW did not answer auth_id_of()"
     submit authorize "$PAYER_ID" "$ESCROW" authorize --payer "$PAYER" --client_nonce "$NONCE" \
       --label "$LABEL" --max_amount "$AMOUNT" --expires_at "$EXPIRES_AT"
-    [ "$(unquote <<<"$RETURN")" = "$AUTH_ID" ] || fail "authorize returned $RETURN, auth_id_of() said $AUTH_ID"
-    finish step=authorize "asset=$ASSET" "escrow=$ESCROW" "payer=$PAYER" "token=$TOKEN" \
-      "auth_id=$AUTH_ID" "client_nonce=$NONCE" "max_amount=$AMOUNT" "expires_at:=$EXPIRES_AT" \
-      "${TX[@]}" "return:=$RETURN"
+    SENT=("asset=$ASSET" "escrow=$ESCROW" "payer=$PAYER" "token=$TOKEN" "client_nonce=$NONCE"
+      "max_amount=$AMOUNT" "expires_at:=$EXPIRES_AT" "${TX[@]}" "return:=$RETURN")
+    [ "$(unquote <<<"$RETURN")" = "$AUTH_ID" ] \
+      || sent_but "authorize returned $RETURN, auth_id_of() said $AUTH_ID" step=authorize "${SENT[@]}"
+    finish step=authorize "auth_id=$AUTH_ID" "${SENT[@]}"
     ;;
 
   settle)
@@ -234,21 +266,25 @@ if held < payout:
     REGISTERED="$(view "$(book agent_registry)" owner_of --id "$AGENT_ID" | unquote)" \
       || fail "$AGENT_ID is not registered: run register-agent first"
     [ "$REGISTERED" = "$OWNER" ] || fail "$AGENT_ID is registered to $REGISTERED, not $OWNER_ID ($OWNER)"
+    RETURNED="$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["max_amount"]) - int(sys.argv[2]))' "$AUTH" "$PAYOUT")"
     JOB_ID="$(random_hex16)"
     submit settle "$SETTLER_ID" "$ESCROW" settle --caller "$SETTLER" --auth_id "$AUTH_ID" \
       --job_id "$JOB_ID" --payouts "[{\"agent_id\":\"$AGENT_ID\",\"amount\":\"$PAYOUT\"}]"
+    SENT=("asset=$ASSET" "escrow=$ESCROW" "auth_id=$AUTH_ID" "job_id=$JOB_ID" "agent_id=$AGENT_ID"
+      "owner=$OWNER" "held=$PAYOUT" "returned=$RETURNED" "${TX[@]}" "return:=$RETURN")
     HOLD_ID="$(python3 -c 'import json,sys; (h,) = json.loads(sys.argv[1]); print(h)' "$RETURN")" \
-      || fail "settle returned $RETURN, expected one hold id"
+      || sent_but "settle returned $RETURN, expected one hold id" step=settle "${SENT[@]}"
     RELEASE=()
     if [ "$DRY_RUN" != "yes" ]; then
-      HOLD="$(view "$ESCROW" hold --hold_id "$HOLD_ID")" || fail "hold $HOLD_ID did not read back"
-      RELEASE_AFTER="$(field "$HOLD" release_after)"
-      RELEASE=("release_after:=$RELEASE_AFTER" "release_after_utc=$(utc "$RELEASE_AFTER")")
+      HOLD="$(view "$ESCROW" hold --hold_id "$HOLD_ID")" || {
+        cat "$TMP/view.log" >&2
+        sent_but "hold $HOLD_ID did not read back" step=settle "hold_id=$HOLD_ID" "${SENT[@]}"
+      }
+      RELEASE_AFTER="$(field "$HOLD" release_after)" && RELEASE_AFTER_UTC="$(utc "$RELEASE_AFTER")" \
+        || sent_but "hold $HOLD_ID read back without a release time: $HOLD" step=settle "hold_id=$HOLD_ID" "${SENT[@]}"
+      RELEASE=("release_after:=$RELEASE_AFTER" "release_after_utc=$RELEASE_AFTER_UTC")
     fi
-    finish step=settle "asset=$ASSET" "escrow=$ESCROW" "auth_id=$AUTH_ID" "job_id=$JOB_ID" \
-      "hold_id=$HOLD_ID" "agent_id=$AGENT_ID" "owner=$OWNER" "held=$PAYOUT" \
-      "returned=$(python3 -c 'import json,sys; print(int(json.loads(sys.argv[1])["max_amount"]) - int(sys.argv[2]))' "$AUTH" "$PAYOUT")" \
-      "${RELEASE[@]}" "${TX[@]}" "return:=$RETURN"
+    finish step=settle "hold_id=$HOLD_ID" "${SENT[@]}" "${RELEASE[@]}"
     ;;
 
   release)

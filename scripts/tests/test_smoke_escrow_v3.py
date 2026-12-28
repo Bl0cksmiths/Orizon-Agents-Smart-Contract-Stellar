@@ -214,12 +214,15 @@ def test_authorize_refuses_a_payer_without_the_amount(box):
     refused(box.run("authorize", "usdc"), box, "orizon-usdc-payer holds 9999999")
 
 
-def test_authorize_fails_when_the_return_is_not_the_predicted_auth_id(box):
+def test_authorize_fails_when_the_return_is_not_the_predicted_auth_id_but_still_prints_its_line(box):
     box.scenario["invokes"][ESCROW_USDC]["authorize"] = signed("f" * 64)
     allow_sends(box)
-    result = box.run("authorize", "usdc")
-    assert result.returncode == 1
-    assert f"auth_id_of() said {AUTH_ID}" in result.stderr
+    error = f'authorize returned "{"f" * 64}", auth_id_of() said {AUTH_ID}'
+    out = sent_but(box.run("authorize", "usdc"), box, error)
+    assert out | TX_FIELDS == out
+    assert out["return"] == "f" * 64
+    # The prediction was wrong, so the line does not state it as the id.
+    assert "auth_id" not in out
 
 
 # ── settle ────────────────────────────────────────────────────────────
@@ -302,6 +305,21 @@ def test_release_pays_the_owner_signed_by_a_key_with_no_role(box):
     assert (out["owner"], out["amount"], out["return"]) == (OWNER, "8000000", "8000000")
 
 
+def test_a_release_horizon_answers_without_a_ledger_still_prints_its_line(box):
+    box.scenario["horizon"] = {f"/transactions/{TX}": {"status": "pending"}}
+    allow_sends(box)
+    result = box.run("release", "usdc", HOLD_ID)
+    assert result.returncode == 0, result.stderr
+    out = line(result)
+    assert (out["tx_hash"], out["ledger"], out["created_at"]) == (TX, None, "unknown")
+
+def test_a_sent_transaction_names_its_link_on_stderr(box):
+    """Should anything stop the run while Horizon is polled, the hash is already on the terminal."""
+    allow_sends(box)
+    result = box.run("release", "usdc", HOLD_ID)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == f"✓ release sent: {EXPERT}/tx/{TX}\n"
+
 def test_show_reads_the_hold_and_receipt(box):
     result = box.run("show", "usdc", HOLD_ID)
     assert result.returncode == 0, result.stderr
@@ -318,4 +336,66 @@ def test_a_send_without_a_logged_hash_still_prints_its_line_then_exits_3(box):
     out = line(result)
     assert out["tx_hash"] is None
     assert out["expert_url"] == f"{EXPERT}/account/{SINK}"
+    assert "the CLI logged no transaction hash" in result.stderr
+
+
+# ── a check after a send ──────────────────────────────────────────────
+
+
+def sent_but(result, box: Sandbox, error: str) -> dict:
+    """The transaction is on chain, so its line prints even though a later check failed."""
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(box.sent()) == 1
+    assert f"✗ sent, but {error}" in result.stderr
+    out = line(result)
+    assert out["error"] == error
+    return out
+
+
+def test_a_settle_whose_hold_cannot_be_read_back_still_prints_its_line(box):
+    del box.scenario["views"][ESCROW_USDC]["hold"]
+    allow_sends(box)
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, f"hold {HOLD_ID} did not read back")
+    assert out | TX_FIELDS == out
+    assert (out["hold_id"], out["return"]) == (HOLD_ID, [HOLD_ID])
+    assert "release_after" not in out
+
+
+@pytest.mark.parametrize("hold_ids", [[], [HOLD_ID, "d" * 64]])
+def test_a_settle_that_returns_other_than_one_hold_id_still_prints_its_line(box, hold_ids):
+    box.scenario["invokes"][ESCROW_USDC]["settle"] = signed(hold_ids)
+    allow_sends(box)
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, f"settle returned {json.dumps(hold_ids)}, expected one hold id")
+    assert out | TX_FIELDS == out
+    assert out["return"] == hold_ids
+    assert "hold_id" not in out
+
+
+def test_a_dry_run_settle_with_an_unexpected_return_prints_nothing(box):
+    box.scenario["views"][ESCROW_USDC]["settle"] = {"out": "[]"}
+    refused(box.run("settle", "usdc", AUTH_ID, DRY_RUN="yes"), box, "settle returned [], expected one hold id")
+
+
+@pytest.mark.parametrize("read_back", ['{"state": 0}', '{"state": 0, "release_after": "soon"}'])
+def test_a_settle_whose_hold_reads_back_without_a_release_time_still_prints_its_line(box, read_back):
+    box.scenario["views"][ESCROW_USDC]["hold"] = {"out": read_back}
+    allow_sends(box)
+    error = f"hold {HOLD_ID} read back without a release time: {read_back}"
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, error)
+    assert out | TX_FIELDS == out
+    assert out["hold_id"] == HOLD_ID
+    assert "release_after" not in out
+
+
+def test_a_dry_run_authorize_with_an_unexpected_return_prints_nothing(box):
+    box.scenario["views"][ESCROW_USDC]["authorize"] = {"out": f'"{"f" * 64}"'}
+    refused(box.run("authorize", "usdc", DRY_RUN="yes"), box, f"auth_id_of() said {AUTH_ID}")
+
+
+def test_a_failed_check_after_a_send_without_a_logged_hash_exits_1_naming_both(box):
+    box.scenario["invokes"][ESCROW_USDC]["authorize"] = {"out": f'"{"f" * 64}"', "err": "✅ Transaction submitted"}
+    allow_sends(box)
+    result = box.run("authorize", "usdc")
+    out = sent_but(result, box, f'authorize returned "{"f" * 64}", auth_id_of() said {AUTH_ID}')
+    assert (out["tx_hash"], out["expert_url"]) == (None, f"{EXPERT}/account/{PAYER}")
     assert "the CLI logged no transaction hash" in result.stderr

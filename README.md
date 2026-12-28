@@ -123,7 +123,7 @@ make deploy-escrow-v3    ASSET=usdc EXPECTED_SHA256=<ci sha256>
 
 After the deploys, add `<sha256>  orizon_payment_escrow_v3.wasm` to `deployed-wasm-hashes.txt`. CI then fails any change to the v3 bytes, and `scripts/check_wasm_hash_records.py` fails CI if that line and the book's `payment_escrow_v3_wasm_sha256` disagree. Never run `make deploy-test` once v2 or v3 is recorded: `deploy_testnet.sh` rewrites `addresses.json` and would drop their keys.
 
-`scripts/smoke_escrow_v3.sh` runs a held settle and release with team wallets only. Each submit prints one JSON line with the transaction hash, its Stellar Expert link and its ledger; `DRY_RUN=yes` simulates instead and sends nothing.
+`scripts/smoke_escrow_v3.sh` runs a held settle and release with team wallets only. Each submit prints one JSON line with the transaction hash, its Stellar Expert link and its ledger, and names the link on stderr as soon as it is sent. If a check after the send fails, the line still prints with the problem in `error` and the script exits 1: the transaction is on chain, so do not send it again. `DRY_RUN=yes` simulates instead and sends nothing.
 
 ```bash
 scripts/smoke_escrow_v3.sh register-agent              # once: s2_v3_smoke, owned by orizon-v3-agent-owner
