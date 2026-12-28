@@ -134,22 +134,24 @@ tx_meta() {
 # the CLI logged no signed hash: the line is still printed, then exit 3.
 HASH_MISSING=0
 submit() {
-  local step="$1" signer="$2" contract="$3" hash ledger created
+  local step="$1" signer="$2" contract="$3" account hash ledger created
   shift 3
+  # Looked up before the send, so nothing after it can fail on the lookup.
+  account="$(identity "$signer")"
   if [ "$DRY_RUN" = "yes" ]; then
     RETURN="$(stellar contract invoke --id "$contract" --network "$NETWORK" \
-      --source-account "$(identity "$signer")" --send=no -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
+      --source-account "$account" --send=no -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
       || { cat "$TMP/$step.log" >&2; fail "$step did not simulate"; }
     TX=("dry_run:=true" "source=$signer")
     return
   fi
   RETURN="$(stellar contract invoke --id "$contract" --network "$NETWORK" \
     --source-account "$signer" --send=yes -- "$@" 2>"$TMP/$step.log" | tail -n1)" \
-    || { cat "$TMP/$step.log" >&2; fail "$step failed (if it was submitted, see $EXPERT/account/$(identity "$signer"))"; }
+    || { cat "$TMP/$step.log" >&2; fail "$step failed (if it was submitted, see $EXPERT/account/$account)"; }
   hash="$(sed -n 's/.*Signing transaction: \([0-9a-f]\{64\}\).*/\1/p' "$TMP/$step.log" | tail -n1)"
   if [ -z "$hash" ]; then
     HASH_MISSING=1
-    TX=("source=$signer" "tx_hash:=null" "expert_url=$EXPERT/account/$(identity "$signer")")
+    TX=("source=$signer" "tx_hash:=null" "expert_url=$EXPERT/account/$account")
     return
   fi
   echo "✓ $step sent: $EXPERT/tx/$hash" >&2
