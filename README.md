@@ -22,7 +22,8 @@ Four Rust contracts that put the Orizon Agents stack on-chain:
 | `PaymentEscrow` v3 XLM  | [`CDLGVMX3…B2NY`](https://stellar.expert/explorer/testnet/contract/CDLGVMX3U3VPZOWYVPVGBIRYNRETV5W7J5WVXL2BDZSNXQAAVEHHB2NY) |
 | `PaymentEscrow` v3 USDC | [`CBU27OIS…TUUX`](https://stellar.expert/explorer/testnet/contract/CBU27OISDX3ESU7QZ576BOX5L7NTES4EBA34GXDI4P7NVAD5LXQJTUUX) |
 | `AttestationRegistry`  | [`CBYUZKOE…HEGK`](https://stellar.expert/explorer/testnet/contract/CBYUZKOET43UXTBXZUJIBBJW5ODGD2J2AZVVXCR3QONGOCAHOXQQHEGK) |
-| `ReputationLedger`     | [`CDCSOBEV…22ZT`](https://stellar.expert/explorer/testnet/contract/CDCSOBEVZUPQZV5GV4D6KYHZCLNGW2KXY74RUHSZ3EZUXF34DPW422ZT) |
+| `ReputationLedger` (legacy v2, history, read-only once v3 takes the writes) | [`CDCSOBEV…22ZT`](https://stellar.expert/explorer/testnet/contract/CDCSOBEVZUPQZV5GV4D6KYHZCLNGW2KXY74RUHSZ3EZUXF34DPW422ZT) |
+| `ReputationLedger` v3   | not yet deployed (`make deploy-ledger-v3`, S2-32) |
 | Asset SAC (XLM)        | [`CDLZFC3S…CYSC`](https://stellar.expert/explorer/testnet/contract/CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC) |
 | USDC SAC (Circle)      | [`CBIELTK6…DAMA`](https://stellar.expert/explorer/testnet/contract/CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA), the escrow v3 USDC instance's token; recorded as `usdc_sac` with its deploy |
 
