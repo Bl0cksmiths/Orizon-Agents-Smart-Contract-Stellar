@@ -370,3 +370,8 @@ def test_a_settle_whose_hold_reads_back_without_a_release_time_still_prints_its_
     assert out | TX_FIELDS == out
     assert out["hold_id"] == HOLD_ID
     assert "release_after" not in out
+
+
+def test_a_dry_run_authorize_with_an_unexpected_return_prints_nothing(box):
+    box.scenario["views"][ESCROW_USDC]["authorize"] = {"out": f'"{"f" * 64}"'}
+    refused(box.run("authorize", "usdc", DRY_RUN="yes"), box, f"auth_id_of() said {AUTH_ID}")
