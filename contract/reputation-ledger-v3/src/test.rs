@@ -662,6 +662,43 @@ fn escrow_not_on_the_allow_list_is_refused() {
     assert_eq!(err(record_dispute(&f, &h0)), Error::NotAllowed);
 }
 
+// ── roles ─────────────────────────────────────────────────────────────
+#[test]
+fn set_scorer_is_admin_only_and_moves_the_role() {
+    let f = setup();
+    assert_eq!(
+        (f.ledger.admin(), f.ledger.scorer()),
+        (f.admin.clone(), f.scorer.clone())
+    );
+    assert_eq!(f.ledger.version(), 3);
+    let next = Address::generate(&f.env);
+    signed(
+        &f.env,
+        &f.stranger,
+        &f.ledger_id,
+        "set_scorer",
+        (&next,).into_val(&f.env),
+    );
+    host_err(f.ledger.try_set_scorer(&next));
+    signed(
+        &f.env,
+        &f.admin,
+        &f.ledger_id,
+        "set_scorer",
+        (&next,).into_val(&f.env),
+    );
+    f.ledger.set_scorer(&next);
+    assert_eq!(f.ledger.scorer(), next);
+    // The old scorer is now just another caller.
+    let h = held(&f, 1);
+    assert_eq!(err(submit(&f, &h, 90)), Error::Unauthorized);
+    // A role that is not stored reads as NotFound, never a trap.
+    f.env.as_contract(&f.ledger_id, || {
+        f.env.storage().instance().remove(&DataKey::Scorer)
+    });
+    assert_eq!(err(f.ledger.try_scorer()), Error::NotFound);
+}
+
 // ── parity with the legacy ledger ─────────────────────────────────────
 #[test]
 fn decay_matches_the_legacy_ledger_exactly() {
