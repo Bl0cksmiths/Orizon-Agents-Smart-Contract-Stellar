@@ -231,6 +231,98 @@ fn held(f: &F, n: u8) -> BytesN<32> {
     held_on(f, &f.escrow_id, n, MAX, &[PRICE]).get(0).unwrap()
 }
 
+fn submit_signed(
+    f: &F,
+    signer: &Address,
+    caller: &Address,
+    escrow: &Address,
+    h: &BytesN<32>,
+    rating: u32,
+    kind: Symbol,
+) -> TryResult {
+    signed(
+        &f.env,
+        signer,
+        &f.ledger_id,
+        "submit_for_receipt",
+        (caller, escrow, h.clone(), rating, kind.clone()).into_val(&f.env),
+    );
+    f.ledger
+        .try_submit_for_receipt(caller, escrow, h, &rating, &kind)
+}
+fn submit(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
+    submit_signed(f, &f.scorer, &f.scorer, &f.escrow_id, h, rating, AUTO)
+}
+fn rate_signed(
+    f: &F,
+    signer: &Address,
+    payer: &Address,
+    escrow: &Address,
+    h: &BytesN<32>,
+    rating: u32,
+) -> TryResult {
+    signed(
+        &f.env,
+        signer,
+        &f.ledger_id,
+        "rate",
+        (payer, escrow, h.clone(), rating).into_val(&f.env),
+    );
+    f.ledger.try_rate(payer, escrow, h, &rating)
+}
+fn rate(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
+    rate_signed(f, &f.payer, &f.payer, &f.escrow_id, h, rating)
+}
+fn record_dispute_signed(f: &F, signer: &Address, caller: &Address, h: &BytesN<32>) -> TryResult {
+    signed(
+        &f.env,
+        signer,
+        &f.ledger_id,
+        "record_dispute",
+        (caller, &f.escrow_id, h.clone()).into_val(&f.env),
+    );
+    f.ledger.try_record_dispute(caller, &f.escrow_id, h)
+}
+fn record_dispute(f: &F, h: &BytesN<32>) -> TryResult {
+    record_dispute_signed(f, &f.scorer, &f.scorer, h)
+}
+fn open_dispute(f: &F, h: &BytesN<32>) {
+    let reason = BytesN::from_array(&f.env, &[9; 32]);
+    signed(
+        &f.env,
+        &f.payer,
+        &f.escrow_id,
+        "open_dispute",
+        (&f.payer, h.clone(), reason.clone()).into_val(&f.env),
+    );
+    f.escrow.open_dispute(&f.payer, h, &reason);
+}
+fn resolve(f: &F, h: &BytesN<32>, bps: u32) {
+    let note = BytesN::from_array(&f.env, &[8; 32]);
+    signed(
+        &f.env,
+        &f.arbiter,
+        &f.escrow_id,
+        "resolve",
+        (&f.arbiter, h.clone(), bps, note.clone()).into_val(&f.env),
+    );
+    f.escrow.resolve(&f.arbiter, h, &bps, &note);
+}
+/// A dispute the arbiter upheld with a refund of `bps`.
+fn refunded(f: &F, h: &BytesN<32>, bps: u32) {
+    open_dispute(f, h);
+    resolve(f, h, bps);
+}
+fn err<T: core::fmt::Debug>(r: TryResult<T>) -> Error {
+    match r {
+        Err(Ok(e)) => e,
+        other => panic!("expected a contract error, got {other:?}"),
+    }
+}
+fn host_err<T: core::fmt::Debug>(r: TryResult<T>) {
+    assert!(matches!(r, Err(Err(_))), "expected a host error, got {r:?}");
+}
+
 // ── allow-list ────────────────────────────────────────────────────────
 #[test]
 fn allow_list_is_admin_only_and_versioned() {
@@ -264,6 +356,49 @@ fn allow_list_is_admin_only_and_versioned() {
     assert!(f.ledger.escrow_allowed(&other));
     allow(&f, &other, false).unwrap().unwrap();
     assert!(!f.ledger.escrow_allowed(&other));
+}
+
+// ── submit_for_receipt ────────────────────────────────────────────────
+#[test]
+fn automatic_rating_takes_everything_from_the_receipt() {
+    let f = setup();
+    let h = held(&f, 1);
+    submit(&f, &h, 90).unwrap().unwrap();
+    let s = f.ledger.rep_state(&f.agent);
+    assert_eq!((s.sum_w, s.weight, s.count), (90 * 100 * PRICE, PRICE, 1));
+    assert_eq!(f.ledger.payer_weight(&f.agent, &f.payer), PRICE);
+    assert!(f.ledger.is_rated(&f.escrow_id, &h, &AUTO));
+    assert!(!f.ledger.is_rated(&f.escrow_id, &h, &BUYER));
+}
+
+#[test]
+fn submit_by_anyone_but_the_scorer_fails() {
+    let f = setup();
+    let h = held(&f, 1);
+    // The stranger names itself: signed, but not the scorer.
+    assert_eq!(
+        err(submit_signed(
+            &f,
+            &f.stranger,
+            &f.stranger,
+            &f.escrow_id,
+            &h,
+            90,
+            AUTO
+        )),
+        Error::Unauthorized
+    );
+    // The stranger names the scorer without the scorer's signature.
+    host_err(submit_signed(
+        &f,
+        &f.stranger,
+        &f.scorer,
+        &f.escrow_id,
+        &h,
+        90,
+        AUTO,
+    ));
+    assert_eq!(f.ledger.rep_state(&f.agent).count, 0);
 }
 
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
