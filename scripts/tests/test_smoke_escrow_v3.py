@@ -319,3 +319,25 @@ def test_a_send_without_a_logged_hash_still_prints_its_line_then_exits_3(box):
     assert out["tx_hash"] is None
     assert out["expert_url"] == f"{EXPERT}/account/{SINK}"
     assert "the CLI logged no transaction hash" in result.stderr
+
+
+# ── a check after a send ──────────────────────────────────────────────
+
+
+def sent_but(result, box: Sandbox, error: str) -> dict:
+    """The transaction is on chain, so its line prints even though a later check failed."""
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(box.sent()) == 1
+    assert f"✗ sent, but {error}" in result.stderr
+    out = line(result)
+    assert out["error"] == error
+    return out
+
+
+def test_a_settle_whose_hold_cannot_be_read_back_still_prints_its_line(box):
+    del box.scenario["views"][ESCROW_USDC]["hold"]
+    allow_sends(box)
+    out = sent_but(box.run("settle", "usdc", AUTH_ID), box, f"hold {HOLD_ID} did not read back")
+    assert out | TX_FIELDS == out
+    assert (out["hold_id"], out["return"]) == (HOLD_ID, [HOLD_ID])
+    assert "release_after" not in out
