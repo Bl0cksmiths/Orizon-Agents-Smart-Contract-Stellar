@@ -244,6 +244,7 @@ scripts/
   deploy_testnet.sh       # deploys everything, outputs addresses.json
   deploy_escrow_v2.sh     # PaymentEscrow v2 alone, beside the rest
   deploy_escrow_v3.sh     # one PaymentEscrow v3 instance per asset (pre-flight with PREFLIGHT=yes)
+  deploy_reputation_v3.sh # ReputationLedger v3 and its escrow allow-list (pre-flight with PREFLIGHT=yes)
   smoke_escrow_v3.sh      # held settle and release on escrow v3, JSON lines out
   check_wasm_hash_records.py  # book and deployed-wasm-hashes.txt agree (CI)
   fund_accounts.sh        # friendbot for local test accounts
