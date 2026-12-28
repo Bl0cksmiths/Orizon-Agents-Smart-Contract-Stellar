@@ -114,12 +114,14 @@ print(json.dumps(line))
 PY
 }
 
-# Ledger and close time of a submitted transaction, once Horizon has it.
+# Ledger and close time of a submitted transaction, once Horizon has it;
+# "null unknown" when it never does, or answers without them.
 tx_meta() {
   local body
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     if body="$(curl -fsS --max-time 10 -A "$USER_AGENT" "$HORIZON/transactions/$1" 2>/dev/null)"; then
-      python3 -c 'import json,sys; t=json.loads(sys.argv[1]); print(t["ledger"], t["created_at"])' "$body"
+      python3 -c 'import json,sys; t=json.loads(sys.argv[1]); print(int(t["ledger"]), t["created_at"])' "$body" 2>/dev/null \
+        || echo "null unknown"
       return
     fi
     sleep 2
