@@ -13,7 +13,10 @@
 #
 # Every command prints one JSON line on stdout. A submitted one carries
 # tx_hash, expert_url, ledger and created_at; the hash is the one the CLI
-# logs when it signs. DRY_RUN=yes runs every check, then simulates the call
+# logs when it signs. A check that fails after the send still prints the
+# line, with the problem in "error", then exits 1: the transaction is on
+# chain, so do not send it again. Exit 3 means it was sent but the CLI
+# logged no hash. DRY_RUN=yes runs every check, then simulates the call
 # (--send=no) and prints its line with "dry_run": true and the simulated
 # return. Nothing is signed or sent then.
 #
