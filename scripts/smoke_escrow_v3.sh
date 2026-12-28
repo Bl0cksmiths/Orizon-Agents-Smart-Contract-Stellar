@@ -269,8 +269,9 @@ if held < payout:
         cat "$TMP/view.log" >&2
         sent_but "hold $HOLD_ID did not read back" step=settle "hold_id=$HOLD_ID" "${SENT[@]}"
       }
-      RELEASE_AFTER="$(field "$HOLD" release_after)"
-      RELEASE=("release_after:=$RELEASE_AFTER" "release_after_utc=$(utc "$RELEASE_AFTER")")
+      RELEASE_AFTER="$(field "$HOLD" release_after)" && RELEASE_AFTER_UTC="$(utc "$RELEASE_AFTER")" \
+        || sent_but "hold $HOLD_ID read back without a release time: $HOLD" step=settle "hold_id=$HOLD_ID" "${SENT[@]}"
+      RELEASE=("release_after:=$RELEASE_AFTER" "release_after_utc=$RELEASE_AFTER_UTC")
     fi
     finish step=settle "hold_id=$HOLD_ID" "${SENT[@]}" "${RELEASE[@]}"
     ;;
