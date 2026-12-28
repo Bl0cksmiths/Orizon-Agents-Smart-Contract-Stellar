@@ -186,3 +186,6 @@ fn scorer(env: &Env) -> Result<Address, Error> {
         .get(&DataKey::Scorer)
         .ok_or(Error::NotFound)
 }
+
+#[cfg(test)]
+mod test;
