@@ -165,6 +165,8 @@ make deploy-main   # deploys all four to mainnet (CONFIRM_MAINNET=yes guard); wr
 make deploy-escrow-v2 SETTLER=G...  # deploys only PaymentEscrow v2 to testnet; adds payment_escrow_v2 to addresses.json
 make preflight-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>  # checks and simulates one escrow v3 deploy; sends nothing
 make deploy-escrow-v3 ASSET=xlm EXPECTED_SHA256=<ci sha256>     # deploys one escrow v3 instance (ASSET=xlm|usdc); adds its keys to addresses.json
+make preflight-ledger-v3 EXPECTED_SHA256=<ci sha256>  # checks and simulates the ledger v3 deploy; sends nothing
+make deploy-ledger-v3 EXPECTED_SHA256=<ci sha256>     # deploys ledger v3, records it, allow-lists both escrow v3 instances
 scripts/smoke_escrow_v3.sh authorize usdc   # held settle and release smoke: register-agent, authorize, settle, release, show (DRY_RUN=yes simulates)
 ```
 
