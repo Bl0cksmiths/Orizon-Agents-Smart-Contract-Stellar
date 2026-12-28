@@ -253,39 +253,6 @@ fn submit_signed(
 fn submit(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
     submit_signed(f, &f.scorer, &f.scorer, &f.escrow_id, h, rating, AUTO)
 }
-fn rate_signed(
-    f: &F,
-    signer: &Address,
-    payer: &Address,
-    escrow: &Address,
-    h: &BytesN<32>,
-    rating: u32,
-) -> TryResult {
-    signed(
-        &f.env,
-        signer,
-        &f.ledger_id,
-        "rate",
-        (payer, escrow, h.clone(), rating).into_val(&f.env),
-    );
-    f.ledger.try_rate(payer, escrow, h, &rating)
-}
-fn rate(f: &F, h: &BytesN<32>, rating: u32) -> TryResult {
-    rate_signed(f, &f.payer, &f.payer, &f.escrow_id, h, rating)
-}
-fn record_dispute_signed(f: &F, signer: &Address, caller: &Address, h: &BytesN<32>) -> TryResult {
-    signed(
-        &f.env,
-        signer,
-        &f.ledger_id,
-        "record_dispute",
-        (caller, &f.escrow_id, h.clone()).into_val(&f.env),
-    );
-    f.ledger.try_record_dispute(caller, &f.escrow_id, h)
-}
-fn record_dispute(f: &F, h: &BytesN<32>) -> TryResult {
-    record_dispute_signed(f, &f.scorer, &f.scorer, h)
-}
 fn open_dispute(f: &F, h: &BytesN<32>) {
     let reason = BytesN::from_array(&f.env, &[9; 32]);
     signed(
@@ -296,22 +263,6 @@ fn open_dispute(f: &F, h: &BytesN<32>) {
         (&f.payer, h.clone(), reason.clone()).into_val(&f.env),
     );
     f.escrow.open_dispute(&f.payer, h, &reason);
-}
-fn resolve(f: &F, h: &BytesN<32>, bps: u32) {
-    let note = BytesN::from_array(&f.env, &[8; 32]);
-    signed(
-        &f.env,
-        &f.arbiter,
-        &f.escrow_id,
-        "resolve",
-        (&f.arbiter, h.clone(), bps, note.clone()).into_val(&f.env),
-    );
-    f.escrow.resolve(&f.arbiter, h, &bps, &note);
-}
-/// A dispute the arbiter upheld with a refund of `bps`.
-fn refunded(f: &F, h: &BytesN<32>, bps: u32) {
-    open_dispute(f, h);
-    resolve(f, h, bps);
 }
 fn err<T: core::fmt::Debug>(r: TryResult<T>) -> Error {
     match r {
