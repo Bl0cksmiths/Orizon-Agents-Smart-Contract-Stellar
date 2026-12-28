@@ -262,7 +262,7 @@ if held < payout:
     SENT=("asset=$ASSET" "escrow=$ESCROW" "auth_id=$AUTH_ID" "job_id=$JOB_ID" "agent_id=$AGENT_ID"
       "owner=$OWNER" "held=$PAYOUT" "returned=$RETURNED" "${TX[@]}" "return:=$RETURN")
     HOLD_ID="$(python3 -c 'import json,sys; (h,) = json.loads(sys.argv[1]); print(h)' "$RETURN")" \
-      || fail "settle returned $RETURN, expected one hold id"
+      || sent_but "settle returned $RETURN, expected one hold id" step=settle "${SENT[@]}"
     RELEASE=()
     if [ "$DRY_RUN" != "yes" ]; then
       HOLD="$(view "$ESCROW" hold --hold_id "$HOLD_ID")" || {
