@@ -88,7 +88,6 @@ def test_records_that_agree_pass(tmp_path, capsys, book, hashes):
             HEADER + V2_LINE + "not a hash line\n",
             "line 4 is not '<sha256>  <file>': not a hash line",
         ),
-    ],
         (
             BOOK | {"reputation_ledger_v3_wasm_sha256": LEDGER},
             HEADER + V2_LINE,
