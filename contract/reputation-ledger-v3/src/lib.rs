@@ -287,6 +287,27 @@ impl ReputationLedgerV3 {
         decayed_state(&env, &agent_id)
     }
 
+    /// Decayed mean rating in basis points; 0 with no evidence.
+    pub fn avg_bps(env: Env, agent_id: Symbol) -> u32 {
+        let s = decayed_state(&env, &agent_id);
+        if s.weight == 0 {
+            0
+        } else {
+            (s.sum_w / s.weight).clamp(0, 10_000) as u32
+        }
+    }
+
+    /// The mean blended with a caller-supplied prior, in basis points.
+    pub fn rep_bps(env: Env, agent_id: Symbol, prior_bps: u32, prior_weight: i128) -> u32 {
+        let s = decayed_state(&env, &agent_id);
+        let total_weight = prior_weight + s.weight;
+        if total_weight <= 0 {
+            return prior_bps;
+        }
+        let blended = (prior_weight * (prior_bps as i128) + s.sum_w) / total_weight;
+        blended.clamp(0, 10_000) as u32
+    }
+
     /// `disputed × 10_000 / count`, clamped to 10_000: a dispute can be
     /// recorded on a step whose automatic rating never landed.
     pub fn dispute_rate_bps(env: Env, agent_id: Symbol) -> u32 {
