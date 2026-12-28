@@ -171,6 +171,18 @@ finish() {
   fi
 }
 
+# sent_but ERROR FIELD…: a check after the send failed. The transaction is on
+# chain all the same, so its line still prints, carrying ERROR, before the
+# exit. In a dry run nothing was sent: a plain failure.
+sent_but() {
+  if [ "$DRY_RUN" = "yes" ]; then
+    fail "$1"
+  fi
+  ERROR="$1"
+  shift
+  finish "$@"
+}
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
