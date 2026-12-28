@@ -662,6 +662,67 @@ fn escrow_not_on_the_allow_list_is_refused() {
     assert_eq!(err(record_dispute(&f, &h0)), Error::NotAllowed);
 }
 
+// ── parity with the legacy ledger ─────────────────────────────────────
+#[test]
+fn decay_matches_the_legacy_ledger_exactly() {
+    let f = setup();
+    let legacy_id = f
+        .env
+        .register(ReputationLedger, (f.admin.clone(), f.scorer.clone()));
+    let legacy = ReputationLedgerClient::new(&f.env, &legacy_id);
+    let schedule: [(u64, u32); 4] = [(0, 90), (1, 40), (3, 75), (10, 100)];
+    for (i, (epoch, rating)) in schedule.iter().enumerate() {
+        f.env
+            .ledger()
+            .with_mut(|li| li.timestamp = T0 + epoch * 604_800);
+        let n = (i + 1) as u8;
+        let h = held(&f, n);
+        submit(&f, &h, *rating).unwrap().unwrap();
+        signed(
+            &f.env,
+            &f.scorer,
+            &legacy_id,
+            "submit",
+            (
+                &f.scorer,
+                f.agent.clone(),
+                job(&f.env, n),
+                *rating,
+                PRICE,
+                &f.payer,
+                symbol_short!("rating"),
+            )
+                .into_val(&f.env),
+        );
+        legacy.submit(
+            &f.scorer,
+            &f.agent,
+            &job(&f.env, n),
+            rating,
+            &PRICE,
+            &f.payer,
+            &symbol_short!("rating"),
+        );
+    }
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp = T0 + 20 * 604_800);
+    let (a, b) = (f.ledger.rep_state(&f.agent), legacy.rep_state(&f.agent));
+    assert_eq!(
+        (a.sum_w, a.weight, a.count, a.disputed, a.last_epoch),
+        (b.sum_w, b.weight, b.count, b.disputed, b.last_epoch)
+    );
+    assert_eq!(f.ledger.avg_bps(&f.agent), legacy.avg_bps(&f.agent));
+    assert_eq!(
+        f.ledger.rep_bps(&f.agent, &5_000, &PRICE),
+        legacy.rep_bps(&f.agent, &5_000, &PRICE)
+    );
+    assert_eq!(
+        f.ledger.payer_weight(&f.agent, &f.payer),
+        legacy.payer_weight(&f.agent, &f.payer)
+    );
+}
+
 /// Far under testnet's per-transaction limits on protocol 30 (400 M
 /// instructions, 40 MiB memory); a regression past these is a design change.
 #[cfg(feature = "wasm-budget")]
