@@ -244,8 +244,16 @@ def test_preflight_on_a_recorded_ledger_verifies_it_and_simulates_the_allows(tmp
 # ── the deploy ────────────────────────────────────────────────────────
 
 
+def unrecorded(box: Sandbox) -> None:
+    """Start from a repo whose deployed-wasm-hashes.txt has no ledger v3 line yet."""
+    hashes = box.root / "deployed-wasm-hashes.txt"
+    lines = hashes.read_text().splitlines(keepends=True)
+    hashes.write_text("".join(line for line in lines if not line.rstrip().endswith("  orizon_reputation_ledger_v3.wasm")))
+
+
 def test_the_deploy_uploads_creates_records_then_allows_both_escrows(box):
     sending(box)
+    unrecorded(box)
     result = box.run(EXPECTED_SHA256=SHA)
     assert result.returncode == 0, result.stderr
     assert box.sent() == [
@@ -263,6 +271,16 @@ def test_the_deploy_uploads_creates_records_then_allows_both_escrows(box):
     assert f"{SHA}  orizon_reputation_ledger_v3.wasm   → deployed-wasm-hashes.txt" in result.stdout
     assert list(box.book()) == [*BOOK, *ADDED]
     assert box.book() == BOOK | ADDED
+
+
+def test_a_recorded_hash_needs_no_reminder(box):
+    sending(box)
+    unrecorded(box)
+    hashes = box.root / "deployed-wasm-hashes.txt"
+    hashes.write_text(hashes.read_text() + f"{SHA}  orizon_reputation_ledger_v3.wasm\n")
+    result = box.run(EXPECTED_SHA256=SHA)
+    assert result.returncode == 0, result.stderr
+    assert "deployed-wasm-hashes.txt" not in result.stdout
 
 
 def test_each_allow_is_simulated_before_it_is_sent(box):
