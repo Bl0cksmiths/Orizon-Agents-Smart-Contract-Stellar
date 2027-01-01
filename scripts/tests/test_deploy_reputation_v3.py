@@ -244,8 +244,16 @@ def test_preflight_on_a_recorded_ledger_verifies_it_and_simulates_the_allows(tmp
 # ── the deploy ────────────────────────────────────────────────────────
 
 
+def unrecorded(box: Sandbox) -> None:
+    """Start from a repo whose deployed-wasm-hashes.txt has no ledger v3 line yet."""
+    hashes = box.root / "deployed-wasm-hashes.txt"
+    lines = hashes.read_text().splitlines(keepends=True)
+    hashes.write_text("".join(line for line in lines if not line.rstrip().endswith("  orizon_reputation_ledger_v3.wasm")))
+
+
 def test_the_deploy_uploads_creates_records_then_allows_both_escrows(box):
     sending(box)
+    unrecorded(box)
     result = box.run(EXPECTED_SHA256=SHA)
     assert result.returncode == 0, result.stderr
     assert box.sent() == [
